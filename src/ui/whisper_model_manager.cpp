@@ -39,23 +39,23 @@ void WhisperModelManager::initCatalog()
     const QString baseUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
 
     m_models = {
-        {"tiny", "Tiny (Incluido / Rápido)", "ggml-tiny.bin", "75 MB", baseUrl + "ggml-tiny.bin", "Multilingüe", false, false, 0, 0, 0},
-        {"base", "Base (Balanceado)", "ggml-base.bin", "142 MB", baseUrl + "ggml-base.bin", "Multilingüe", false, false, 0, 0, 0},
-        {"small", "Small (Alta Calidad)", "ggml-small.bin", "466 MB", baseUrl + "ggml-small.bin", "Multilingüe", false, false, 0, 0, 0},
-        {"medium", "Medium (Preciso)", "ggml-medium.bin", "1.5 GB", baseUrl + "ggml-medium.bin", "Multilingüe", false, false, 0, 0, 0},
-        {"large-v3-turbo", "Large v3 Turbo (Óptimo)", "ggml-large-v3-turbo.bin", "1.5 GB", baseUrl + "ggml-large-v3-turbo.bin", "Multilingüe", false, false, 0, 0, 0},
-        {"large-v3", "Large v3 (Máxima Calidad)", "ggml-large-v3.bin", "2.9 GB", baseUrl + "ggml-large-v3.bin", "Multilingüe", false, false, 0, 0, 0},
+        {"tiny", "Tiny (Fast / Included)", "ggml-tiny.bin", "75 MB", baseUrl + "ggml-tiny.bin", "Multilingual", false, false, 0, 0, 0},
+        {"base", "Base (Balanced)", "ggml-base.bin", "142 MB", baseUrl + "ggml-base.bin", "Multilingual", false, false, 0, 0, 0},
+        {"small", "Small (High Quality)", "ggml-small.bin", "466 MB", baseUrl + "ggml-small.bin", "Multilingual", false, false, 0, 0, 0},
+        {"medium", "Medium (Accurate)", "ggml-medium.bin", "1.5 GB", baseUrl + "ggml-medium.bin", "Multilingual", false, false, 0, 0, 0},
+        {"large-v3-turbo", "Large v3 Turbo (Optimal)", "ggml-large-v3-turbo.bin", "1.5 GB", baseUrl + "ggml-large-v3-turbo.bin", "Multilingual", false, false, 0, 0, 0},
+        {"large-v3", "Large v3 (Maximum Quality)", "ggml-large-v3.bin", "2.9 GB", baseUrl + "ggml-large-v3.bin", "Multilingual", false, false, 0, 0, 0},
 
         // Quantized models
-        {"base-q5_1", "Base Q5_1 (Cuantizado)", "ggml-base-q5_1.bin", "57 MB", baseUrl + "ggml-base-q5_1.bin", "Cuantizado", false, false, 0, 0, 0},
-        {"small-q5_1", "Small Q5_1 (Cuantizado)", "ggml-small-q5_1.bin", "182 MB", baseUrl + "ggml-small-q5_1.bin", "Cuantizado", false, false, 0, 0, 0},
-        {"medium-q5_0", "Medium Q5_0 (Cuantizado)", "ggml-medium-q5_0.bin", "515 MB", baseUrl + "ggml-medium-q5_0.bin", "Cuantizado", false, false, 0, 0, 0},
-        {"large-v3-turbo-q5_0", "Large v3 Turbo Q5_0", "ggml-large-v3-turbo-q5_0.bin", "547 MB", baseUrl + "ggml-large-v3-turbo-q5_0.bin", "Cuantizado", false, false, 0, 0, 0},
+        {"base-q5_1", "Base Q5_1 (Quantized)", "ggml-base-q5_1.bin", "57 MB", baseUrl + "ggml-base-q5_1.bin", "Quantized", false, false, 0, 0, 0},
+        {"small-q5_1", "Small Q5_1 (Quantized)", "ggml-small-q5_1.bin", "182 MB", baseUrl + "ggml-small-q5_1.bin", "Quantized", false, false, 0, 0, 0},
+        {"medium-q5_0", "Medium Q5_0 (Quantized)", "ggml-medium-q5_0.bin", "515 MB", baseUrl + "ggml-medium-q5_0.bin", "Quantized", false, false, 0, 0, 0},
+        {"large-v3-turbo-q5_0", "Large v3 Turbo Q5_0 (Quantized)", "ggml-large-v3-turbo-q5_0.bin", "547 MB", baseUrl + "ggml-large-v3-turbo-q5_0.bin", "Quantized", false, false, 0, 0, 0},
 
         // English only
-        {"tiny.en", "Tiny.en (Solo Inglés)", "ggml-tiny.en.bin", "75 MB", baseUrl + "ggml-tiny.en.bin", "Solo Inglés", false, false, 0, 0, 0},
-        {"base.en", "Base.en (Solo Inglés)", "ggml-base.en.bin", "142 MB", baseUrl + "ggml-base.en.bin", "Solo Inglés", false, false, 0, 0, 0},
-        {"small.en", "Small.en (Solo Inglés)", "ggml-small.en.bin", "466 MB", baseUrl + "ggml-small.en.bin", "Solo Inglés", false, false, 0, 0, 0}
+        {"tiny.en", "Tiny.en (English only)", "ggml-tiny.en.bin", "75 MB", baseUrl + "ggml-tiny.en.bin", "English only", false, false, 0, 0, 0},
+        {"base.en", "Base.en (English only)", "ggml-base.en.bin", "142 MB", baseUrl + "ggml-base.en.bin", "English only", false, false, 0, 0, 0},
+        {"small.en", "Small.en (English only)", "ggml-small.en.bin", "466 MB", baseUrl + "ggml-small.en.bin", "English only", false, false, 0, 0, 0}
     };
 }
 
@@ -200,20 +200,28 @@ bool WhisperModelManager::deleteModel(const QString &fileName)
 {
     cancelDownload(fileName);
 
+    // Sanitize file name to prevent Path Traversal
+    QString safeFileName = QFileInfo(fileName).fileName();
+    if (safeFileName.isEmpty() || safeFileName == "." || safeFileName == ".." || !safeFileName.endsWith(".bin", Qt::CaseInsensitive)) {
+        blog(LOG_WARNING, "[WhisperModelManager] Invalid or suspicious file name for deletion: %s", fileName.toUtf8().constData());
+        return false;
+    }
+
     bool removed = false;
 
-    // 1. Remove from user models directory (config path)
-    QString userPath = getModelsDirectory() + "/" + fileName;
-    if (QFile::exists(userPath)) {
+    // 1. Remove from user models directory (config path) with confinement verification
+    QString modelsDir = QDir::cleanPath(getModelsDirectory());
+    QString userPath = QDir::cleanPath(modelsDir + "/" + safeFileName);
+    if (userPath.startsWith(modelsDir + "/") && QFile::exists(userPath)) {
         removed = QFile::remove(userPath) || removed;
     }
 
     // 2. Remove from bundled module directory if present and writable
     char rel[256];
-    snprintf(rel, sizeof(rel), "models/%s", fileName.toUtf8().constData());
+    snprintf(rel, sizeof(rel), "models/%s", safeFileName.toUtf8().constData());
     char *abs = obs_module_file(rel);
     if (abs) {
-        QString bundlePath = QString::fromUtf8(abs);
+        QString bundlePath = QDir::cleanPath(QString::fromUtf8(abs));
         bfree(abs);
         if (QFile::exists(bundlePath)) {
             removed = QFile::remove(bundlePath) || removed;
@@ -230,12 +238,12 @@ void WhisperModelManager::downloadWorker(const QString &fileName, const QString 
     QString errorMsg;
 
 #ifdef _WIN32
-    HINTERNET hSession = WinHttpOpen(L"OBS-AI-Translator/1.0",
+    HINTERNET hSession = WinHttpOpen(L"OBS-Translator/1.0",
                                      WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                      WINHTTP_NO_PROXY_NAME,
                                      WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) {
-        errorMsg = "No se pudo inicializar la conexión HTTPS (WinHTTP).";
+        errorMsg = "Failed to initialize HTTPS connection (WinHTTP).";
     } else {
         DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
         WinHttpSetOption(hSession, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols));
@@ -246,7 +254,7 @@ void WhisperModelManager::downloadWorker(const QString &fileName, const QString 
 
         QFile outFile(tempPath);
         if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            errorMsg = "No se pudo crear el archivo temporal de destino en AppData.";
+            errorMsg = "Failed to create temporary destination file in AppData.";
         } else {
             while (redirectCount < maxRedirects && !m_cancelRequested.load()) {
                 QUrl qurl(currentUrl);
@@ -257,7 +265,7 @@ void WhisperModelManager::downloadWorker(const QString &fileName, const QString 
 
                 HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), port, 0);
                 if (!hConnect) {
-                    errorMsg = QString("Error al conectar con el servidor: %1").arg(qurl.host());
+                    errorMsg = QString("Error connecting to server: %1").arg(qurl.host());
                     break;
                 }
 
@@ -267,7 +275,7 @@ void WhisperModelManager::downloadWorker(const QString &fileName, const QString 
                                                         WINHTTP_DEFAULT_ACCEPT_TYPES, reqFlags);
                 if (!hRequest) {
                     WinHttpCloseHandle(hConnect);
-                    errorMsg = "Error al abrir la solicitud HTTP.";
+                    errorMsg = "Error opening HTTP request.";
                     break;
                 }
 
@@ -277,7 +285,7 @@ void WhisperModelManager::downloadWorker(const QString &fileName, const QString 
                     !WinHttpReceiveResponse(hRequest, NULL)) {
                     WinHttpCloseHandle(hRequest);
                     WinHttpCloseHandle(hConnect);
-                    errorMsg = "Error al enviar solicitud o recibir respuesta del servidor.";
+                    errorMsg = "Error sending request or receiving response from server.";
                     break;
                 }
 
@@ -310,14 +318,14 @@ void WhisperModelManager::downloadWorker(const QString &fileName, const QString 
                     }
                     WinHttpCloseHandle(hRequest);
                     WinHttpCloseHandle(hConnect);
-                    errorMsg = "Error al seguir la redirección del archivo de descarga.";
+                    errorMsg = "Error following download file redirection.";
                     break;
                 }
 
                 if (statusCode != 200) {
                     WinHttpCloseHandle(hRequest);
                     WinHttpCloseHandle(hConnect);
-                    errorMsg = QString("El servidor respondió con error HTTP %1").arg(statusCode);
+                    errorMsg = QString("Server responded with HTTP error %1").arg(statusCode);
                     break;
                 }
 
@@ -343,7 +351,7 @@ void WhisperModelManager::downloadWorker(const QString &fileName, const QString 
                     DWORD bytesAvailable = 0;
                     if (!WinHttpQueryDataAvailable(hRequest, &bytesAvailable)) {
                         readSuccess = false;
-                        errorMsg = "Error al consultar datos de descarga.";
+                        errorMsg = "Error querying download data.";
                         break;
                     }
 
@@ -355,7 +363,7 @@ void WhisperModelManager::downloadWorker(const QString &fileName, const QString 
                     DWORD bytesRead = 0;
                     if (!WinHttpReadData(hRequest, buffer.data(), bytesToRead, &bytesRead)) {
                         readSuccess = false;
-                        errorMsg = "Error al leer datos de la conexión.";
+                        errorMsg = "Error reading connection data.";
                         break;
                     }
 
@@ -374,7 +382,7 @@ void WhisperModelManager::downloadWorker(const QString &fileName, const QString 
                 WinHttpCloseHandle(hConnect);
 
                 if (m_cancelRequested.load()) {
-                    errorMsg = "Descarga cancelada";
+                    errorMsg = "Download canceled";
                     break;
                 }
 
@@ -391,7 +399,7 @@ void WhisperModelManager::downloadWorker(const QString &fileName, const QString 
                 QFile::remove(finalPath);
                 if (!QFile::rename(tempPath, finalPath)) {
                     success = false;
-                    errorMsg = "Error al renombrar el archivo descargado a su ubicación final.";
+                    errorMsg = "Error moving downloaded file to its final location.";
                 }
             } else {
                 QFile::remove(tempPath);
@@ -401,7 +409,7 @@ void WhisperModelManager::downloadWorker(const QString &fileName, const QString 
         WinHttpCloseHandle(hSession);
     }
 #else
-    errorMsg = "Plataforma no soportada para descarga directa.";
+    errorMsg = "Platform not supported for direct download.";
 #endif
 
     m_isDownloading = false;

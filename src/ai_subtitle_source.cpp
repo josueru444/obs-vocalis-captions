@@ -602,62 +602,62 @@ static obs_properties_t *my_font_get_properties(void *data)
 	// 1. Group: Presets
 	obs_properties_t *group_presets = obs_properties_create();
 	obs_property_t *p_preset = obs_properties_add_list(
-		group_presets, "style_preset", "Plantilla de Estilo:",
+		group_presets, "style_preset", "Style Preset:",
 		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(p_preset, "Personalizado (Sin cambios automáticos)", "custom");
-	obs_property_list_add_string(p_preset, "Netflix / Cine (Fondo translúcido + Sombra)", "netflix");
-	obs_property_list_add_string(p_preset, "Pill Minimalista (Tarjeta moderna)", "minimal_pill");
-	obs_property_list_add_string(p_preset, "Anime / Fansub (Amarillo + Borde grueso)", "anime_fansub");
-	obs_property_list_add_string(p_preset, "Cyberpunk / Neón (Cian + Borde magenta)", "cyberpunk_neon");
-	obs_property_list_add_string(p_preset, "Alto Contraste / Accesibilidad (Amarillo + Fondo negro)", "high_contrast");
+	obs_property_list_add_string(p_preset, "Custom (Manual configuration)", "custom");
+	obs_property_list_add_string(p_preset, "Netflix / Cinema (Translucent background + Shadow)", "netflix");
+	obs_property_list_add_string(p_preset, "Minimalist Pill (Modern floating card)", "minimal_pill");
+	obs_property_list_add_string(p_preset, "Anime / Fansub (Yellow + Thick black stroke)", "anime_fansub");
+	obs_property_list_add_string(p_preset, "Cyberpunk / Neon (Cyan + Magenta stroke)", "cyberpunk_neon");
+	obs_property_list_add_string(p_preset, "High Contrast / Accessibility (Yellow + Solid black card)", "high_contrast");
 
 	obs_property_set_modified_callback(p_preset, on_style_preset_changed);
 
-	obs_properties_add_group(props, "grp_presets", "1. Plantillas de Diseño",
+	obs_properties_add_group(props, "grp_presets", "1. Design Presets",
 				 OBS_GROUP_NORMAL, group_presets);
 
 	// 2. Group: Font & Colors
 	obs_properties_t *group_appearance = obs_properties_create();
-	obs_properties_add_font(group_appearance, "font", "Tipografía:");
-	obs_properties_add_color_alpha(group_appearance, "text_color", "Color del Texto:");
-	obs_properties_add_color_alpha(group_appearance, "bg_color", "Color de Fondo:");
-	obs_properties_add_bool(group_appearance, "outline", "Contorno / Sombra de Texto");
-	obs_properties_add_int(group_appearance, "outline_size", "Grosor de la Sombra / Contorno:", 1, 20, 1);
-	obs_properties_add_int(group_appearance, "outline_opacity", "Opacidad de la Sombra / Contorno (%):", 0, 100, 1);
-	obs_properties_add_color_alpha(group_appearance, "outline_color", "Color de la Sombra / Contorno:");
+	obs_properties_add_font(group_appearance, "font", "Font Family & Style:");
+	obs_properties_add_color_alpha(group_appearance, "text_color", "Text Color:");
+	obs_properties_add_color_alpha(group_appearance, "bg_color", "Card / Background Color:");
+	obs_properties_add_bool(group_appearance, "outline", "Text Outline / Drop Shadow");
+	obs_properties_add_int(group_appearance, "outline_size", "Outline / Shadow Thickness:", 1, 20, 1);
+	obs_properties_add_int(group_appearance, "outline_opacity", "Outline / Shadow Opacity (%):", 0, 100, 1);
+	obs_properties_add_color_alpha(group_appearance, "outline_color", "Outline / Shadow Color:");
 
-	obs_properties_add_group(props, "grp_appearance", "2. Tipografía y Colores",
+	obs_properties_add_group(props, "grp_appearance", "2. Typography & Colors",
 				 OBS_GROUP_NORMAL, group_appearance);
 
 	// 3. Group: Language Badge
 	obs_properties_t *group_badge = obs_properties_create();
-	obs_properties_add_bool(group_badge, "show_lang_badge", "Mostrar Indicador de Idioma (Badge)");
+	obs_properties_add_bool(group_badge, "show_lang_badge", "Show Language Badge");
 	obs_property_t *p_badge_style = obs_properties_add_list(
-		group_badge, "lang_badge_style", "Estilo del Indicador:",
+		group_badge, "lang_badge_style", "Badge Style:",
 		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(p_badge_style, "Compacto Superior (Encabezado)", "header");
-	obs_property_list_add_string(p_badge_style, "En Línea ([ES] Texto...)", "inline");
+	obs_property_list_add_string(p_badge_style, "Top Header (Compact)", "header");
+	obs_property_list_add_string(p_badge_style, "Inline ([EN] Text...)", "inline");
 
-	obs_properties_add_int_slider(group_badge, "lang_badge_font_size", "Tamaño de Fuente del Indicador:", 10, 64, 1);
-	obs_properties_add_color_alpha(group_badge, "lang_badge_color", "Color del Texto del Indicador:");
+	obs_properties_add_int_slider(group_badge, "lang_badge_font_size", "Badge Font Size:", 10, 64, 1);
+	obs_properties_add_color_alpha(group_badge, "lang_badge_color", "Badge Text Color:");
 
-	obs_properties_add_group(props, "grp_badge", "3. Indicador de Idioma (Badge)",
+	obs_properties_add_group(props, "grp_badge", "3. Language Badge",
 				 OBS_GROUP_NORMAL, group_badge);
 
 	// 4. Group: Layout & Format
 	obs_properties_t *group_layout = obs_properties_create();
 	obs_property_t *p_align = obs_properties_add_list(
-		group_layout, "align", "Alineación Horizontal:",
+		group_layout, "align", "Text Alignment:",
 		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(p_align, "Izquierda", "left");
-	obs_property_list_add_string(p_align, "Centro", "center");
-	obs_property_list_add_string(p_align, "Derecha", "right");
+	obs_property_list_add_string(p_align, "Left", "left");
+	obs_property_list_add_string(p_align, "Center", "center");
+	obs_property_list_add_string(p_align, "Right", "right");
 
-	obs_properties_add_int(group_layout, "custom_width", "Ancho del Contenedor (píxeles):", 100, 4096, 10);
-	obs_properties_add_bool(group_layout, "fixed_bg_width", "Fondo de Ancho Fijo (Usa el ancho completo)");
-	obs_properties_add_int(group_layout, "max_lines", "Máximo de Líneas visibles:", 1, 10, 1);
+	obs_properties_add_int(group_layout, "custom_width", "Container Width (pixels):", 100, 4096, 10);
+	obs_properties_add_bool(group_layout, "fixed_bg_width", "Fixed Width Background (Spans entire container)");
+	obs_properties_add_int(group_layout, "max_lines", "Maximum Visible Lines:", 1, 10, 1);
 
-	obs_properties_add_group(props, "grp_layout", "4. Dimensiones y Alineación en Pantalla",
+	obs_properties_add_group(props, "grp_layout", "4. Layout & Sizing",
 				 OBS_GROUP_NORMAL, group_layout);
 
 	return props;
@@ -1094,10 +1094,10 @@ extern "C" struct obs_source_info get_my_font_info()
 	info.id = "fuente_subtitulos_ia";
 	info.type = OBS_SOURCE_TYPE_INPUT;
 	info.output_flags = OBS_SOURCE_VIDEO;
-	info.icon_type = OBS_ICON_TYPE_BROWSER;
+	info.icon_type = OBS_ICON_TYPE_TEXT;
 
 	info.get_name = [](void *) {
-		return "Subtítulos";
+		return "vocalis-captions";
 	};
 
 	info.create = my_font_create;

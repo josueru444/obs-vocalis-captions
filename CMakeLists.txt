@@ -21,6 +21,13 @@ add_library(${CMAKE_PROJECT_NAME} MODULE
         src/ui/vector_icons.h
         src/ui/whisper_model_manager.cpp
         src/ui/whisper_model_manager.h
+        src/ui/twitch_credentials.h
+        src/ui/twitch_oauth_manager.cpp
+        src/ui/twitch_oauth_manager.h
+        src/ui/vocalis_session_manager.h
+        src/ui/vocalis_device_auth.cpp
+        src/ui/vocalis_device_auth.h
+        src/vocalis_endpoints.h
         src/ui/translator_settings_dialog.cpp
         src/ui/translator_settings_dialog.h
         src/ai_subtitle_source.cpp
@@ -31,6 +38,23 @@ add_library(${CMAKE_PROJECT_NAME} MODULE
         src/audio_processor.h
         src/remote_transcriber.cpp
         src/remote_transcriber.h)
+
+# Vocalis Cloud Endpoints Configuration (Supports GitHub Secrets / Environment Injection in CI)
+if(NOT VOCALIS_DEFAULT_WS_URL)
+    set(VOCALIS_DEFAULT_WS_URL "ws://127.0.0.1:8000/ws/audio" CACHE STRING "Default Vocalis Cloud WebSocket URL")
+endif()
+if(NOT VOCALIS_DEFAULT_API_URL)
+    set(VOCALIS_DEFAULT_API_URL "http://127.0.0.1:8000" CACHE STRING "Default Vocalis Cloud HTTP API URL")
+endif()
+if(NOT VOCALIS_PAIRING_WEB_URL)
+    set(VOCALIS_PAIRING_WEB_URL "http://127.0.0.1:3000/dashboard/pair" CACHE STRING "Default Vocalis Web Pairing URL")
+endif()
+
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+    VOCALIS_DEFAULT_WS_URL="${VOCALIS_DEFAULT_WS_URL}"
+    VOCALIS_DEFAULT_API_URL="${VOCALIS_DEFAULT_API_URL}"
+    VOCALIS_PAIRING_WEB_URL="${VOCALIS_PAIRING_WEB_URL}"
+)
 
 find_package(libobs REQUIRED)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
@@ -114,9 +138,9 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
         _WEBSOCKETPP_CPP11_STL_
 )
 
-# Windows: link Winsock2 required by standalone Asio
+# Windows: link Winsock2 and Crypt32 (required by standalone Asio, DPAPI, and CryptoAPI root store)
 if(WIN32)
-    target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32 mswsock)
+    target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32 mswsock crypt32)
 endif()
 
 # === libopus (audio codec for compressed voice stream to server) ===
@@ -200,7 +224,12 @@ set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES AUTOMOC ON AUTOUIC ON)
 
 # Set base OBS plugin installation directory depending on OS
 if(WIN32)
-    set(OBS_PLUGIN_INSTALL_DIR "C:/Program Files/obs-studio")
+   # Modern OBS Studio (v28.0+) standard plugin directory
+    if(DEFINED ENV{ProgramData})
+        set(OBS_PLUGIN_INSTALL_DIR "$ENV{ProgramData}/obs-studio/plugins/${CMAKE_PROJECT_NAME}")
+    else()
+        set(OBS_PLUGIN_INSTALL_DIR "C:/ProgramData/obs-studio/plugins/${CMAKE_PROJECT_NAME}")
+    endif()
 elseif(APPLE)
     set(OBS_PLUGIN_INSTALL_DIR "$ENV{HOME}/Library/Application Support/obs-studio/plugins/${CMAKE_PROJECT_NAME}")
 else()
@@ -210,34 +239,44 @@ endif()
 # Automate plugin copy to OBS on post-build
 if(WIN32)
     add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
-            # Create directories
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${OBS_PLUGIN_INSTALL_DIR}/obs-plugins/64bit/" || ${CMAKE_COMMAND} -E true
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${OBS_PLUGIN_INSTALL_DIR}/data/obs-plugins/${CMAKE_PROJECT_NAME}/models/" || ${CMAKE_COMMAND} -E true
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${OBS_PLUGIN_INSTALL_DIR}/data/obs-plugins/${CMAKE_PROJECT_NAME}/locale/" || ${CMAKE_COMMAND} -E true
+            # Create directories according to modern OBS plugin structure
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${OBS_PLUGIN_INSTALL_DIR}/bin/64bit/"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${OBS_PLUGIN_INSTALL_DIR}/data/models/"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${OBS_PLUGIN_INSTALL_DIR}/data/locale/"
 
-            # Copy compiled binary and debug symbols
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${CMAKE_PROJECT_NAME}>" "${OBS_PLUGIN_INSTALL_DIR}/obs-plugins/64bit/" || ${CMAKE_COMMAND} -E true
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>/$<TARGET_FILE_BASE_NAME:${CMAKE_PROJECT_NAME}>.pdb" "${OBS_PLUGIN_INSTALL_DIR}/obs-plugins/64bit/" || ${CMAKE_COMMAND} -E true
+            # Copy compiled binary and debug symbols (graceful copy if running non-admin)
+            COMMAND ${CMAKE_COMMAND}
+                    -DSRC="$<TARGET_FILE:${CMAKE_PROJECT_NAME}>"
+                    -DDST="${OBS_PLUGIN_INSTALL_DIR}/bin/64bit"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_if_admin.cmake"
+            COMMAND ${CMAKE_COMMAND}
+                    -DSRC="$<TARGET_FILE_DIR:${CMAKE_PROJECT_NAME}>/$<TARGET_FILE_BASE_NAME:${CMAKE_PROJECT_NAME}>.pdb"
+                    -DDST="${OBS_PLUGIN_INSTALL_DIR}/bin/64bit"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_if_admin.cmake"
 
             # Copy models directory recursively only if it exists (models are optional in CI)
             COMMAND ${CMAKE_COMMAND}
                     -DSRC="${CMAKE_CURRENT_SOURCE_DIR}/models"
-                    -DDST="${OBS_PLUGIN_INSTALL_DIR}/data/obs-plugins/${CMAKE_PROJECT_NAME}/models"
-                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_if_exists.cmake" || ${CMAKE_COMMAND} -E true
+                    -DDST="${OBS_PLUGIN_INSTALL_DIR}/data/models"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_if_admin.cmake"
                     
             # Copy locale directory
             COMMAND ${CMAKE_COMMAND}
                     -DSRC="${CMAKE_CURRENT_SOURCE_DIR}/data/locale"
-                    -DDST="${OBS_PLUGIN_INSTALL_DIR}/data/obs-plugins/${CMAKE_PROJECT_NAME}/locale"
-                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_if_exists.cmake" || ${CMAKE_COMMAND} -E true
+                    -DDST="${OBS_PLUGIN_INSTALL_DIR}/data/locale"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_if_admin.cmake"
 
-            COMMENT "Install plugin and models into C:/Program Files/obs-studio automatically..."
+            COMMENT "Install plugin and models into ${OBS_PLUGIN_INSTALL_DIR} automatically..."
     )
     if(OPENSSL_DLLS)
-        add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${OPENSSL_DLLS} "${OBS_PLUGIN_INSTALL_DIR}/obs-plugins/64bit/" || ${CMAKE_COMMAND} -E true
-            COMMAND_EXPAND_LISTS
-        )
+        foreach(_dll ${OPENSSL_DLLS})
+            add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+                COMMAND ${CMAKE_COMMAND}
+                    -DSRC="${_dll}"
+                    -DDST="${OBS_PLUGIN_INSTALL_DIR}/bin/64bit"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy_if_admin.cmake"
+            )
+        endforeach()
     endif()
 else()
     add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
@@ -259,10 +298,16 @@ else()
 endif()
 
 # Create executable for IDE run configurations (enables Build/Run buttons in CLion)
-if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Debug")
-    # This dummy executable allows CLion to automatically create a Run/Build configuration
-    add_executable(clion_dummy src/plugin-main.c)
-    target_link_libraries(clion_dummy PRIVATE ${CMAKE_PROJECT_NAME})
+if(WIN32)
+    # This dummy executable allows CLion to automatically create a Run/Build configuration in any profile (Debug, RelWithDebInfo, Release)
+    if(NOT TARGET clion_dummy)
+        set(DUMMY_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/clion_dummy.c")
+        if(NOT EXISTS "${DUMMY_SOURCE}")
+            file(WRITE "${DUMMY_SOURCE}" "int main(void) { return 0; }\n")
+        endif()
+        add_executable(clion_dummy "${DUMMY_SOURCE}")
+        add_dependencies(clion_dummy ${CMAKE_PROJECT_NAME})
+    endif()
 endif()
 
 # whisper.cpp

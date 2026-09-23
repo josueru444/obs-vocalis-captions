@@ -1,4 +1,5 @@
 #include "translator_ui.h"
+#include "m3_theme.h"
 #include <QString>
 #include <QFont>
 
@@ -8,27 +9,33 @@ extern std::string get_filter_connection_status(void* data);
 TranslatorUI::TranslatorUI(ai_filter_data* filter_data, QWidget *parent)
     : QDialog(parent), m_filter_data(filter_data)
 {
-    setWindowTitle("Interfaz de Traducción");
-    resize(400, 300);
+    setWindowTitle("Translator Status");
+    resize(420, 260);
+    setStyleSheet(M3Theme::getDialogStylesheet());
 
     QVBoxLayout* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(20, 20, 20, 20);
+    layout->setSpacing(16);
 
-    QLabel* titleLabel = new QLabel("Traductor - Panel de Control", this);
+    QLabel* titleLabel = new QLabel("Translator Control Panel", this);
     QFont titleFont = titleLabel->font();
-    titleFont.setPointSize(16);
+    titleFont.setPointSize(14);
     titleFont.setBold(true);
     titleLabel->setFont(titleFont);
+    titleLabel->setStyleSheet("color: #e3e2e6; margin-bottom: 4px;");
     layout->addWidget(titleLabel);
 
-    m_statusLabel = new QLabel("Estado: Obteniendo...", this);
+    m_statusLabel = new QLabel("Status: Initializing...", this);
     QFont statusFont = m_statusLabel->font();
-    statusFont.setPointSize(12);
+    statusFont.setPointSize(11);
     m_statusLabel->setFont(statusFont);
+    m_statusLabel->setStyleSheet("color: #c4c6d0; padding: 12px; background-color: #1e1f25; border: 1px solid #36373e; border-radius: 10px;");
     layout->addWidget(m_statusLabel);
 
     layout->addStretch();
 
-    m_closeButton = new QPushButton("Cerrar", this);
+    m_closeButton = new QPushButton("Close", this);
+    m_closeButton->setStyleSheet(M3Theme::styleFilledButton());
     connect(m_closeButton, &QPushButton::clicked, this, &QDialog::accept);
     layout->addWidget(m_closeButton);
 
@@ -49,6 +56,6 @@ void TranslatorUI::updateStatus()
 {
     if (m_filter_data) {
         std::string status = get_filter_connection_status(m_filter_data);
-        m_statusLabel->setText(QString::fromStdString("Estado: " + status));
+        m_statusLabel->setText(QString::fromStdString("Status: " + status));
     }
 }
