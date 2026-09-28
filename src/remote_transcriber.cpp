@@ -149,9 +149,9 @@ void RemoteTranscriber::process_message(const std::string &payload)
 		return;
 	}
 
-	if (payload.find("\"emergency_maintenance\"") != std::string::npos ||
-	    payload.find("mantenimiento") != std::string::npos ||
-	    payload.find("maintenance") != std::string::npos) {
+	if (payload.find("\"error\":\"emergency_maintenance\"") != std::string::npos ||
+	    payload.find("\"code\":\"emergency_maintenance\"") != std::string::npos ||
+	    payload.find("\"type\":\"emergency_maintenance\"") != std::string::npos) {
 		m_auto_connect.store(false);
 		if (m_status_cb) {
 			m_status_cb("Emergency Maintenance (Live translation disabled)");
@@ -442,9 +442,13 @@ void RemoteTranscriber::trigger_disconnect()
 
 	asio::post(get_io_service(), [this]() {
 		blog(LOG_INFO, "[RemoteTranscriber] Manual disconnect requested");
+		m_intentional_close.store(false); // limpiar flag: este cierre no debe omitir la limpieza de estado
+		m_auto_connect.store(false);
 		m_reconnect_attempts.store(MAX_RECONNECT_ATTEMPTS + 10);
 		m_connected.store(false);
 		m_connecting.store(false);
+		m_encoded_frames_cache.clear();
+		m_encoded_pcm_count = 0;
 
 		if (m_reconnect_timer) {
 			asio::error_code tec;
@@ -500,9 +504,14 @@ void RemoteTranscriber::connect()
 		return;
 	}
 
-	// Close old connection safely if active before starting a new one
+	// Close old connection safely if active before starting a new one.
+	// IMPORTANTE: activar m_intentional_close ANTES de cerrar el handle para que
+	// on_close() sepa que este cierre es intencional y no debe llamar schedule_reconnect().
+	// Esto evita que m_connecting quede bloqueado en true cuando on_close() dispara
+	// justo mientras connect() ya está estableciendo la nueva conexión.
 	m_connected.store(false);
 	if (!m_hdl.expired()) {
+		m_intentional_close.store(true, std::memory_order_release);
 		websocketpp::lib::error_code ec;
 #ifdef HAVE_OPENSSL
 		if (m_use_tls && m_client_tls)
@@ -654,17 +663,20 @@ void RemoteTranscriber::schedule_reconnect()
 	int attempts = m_reconnect_attempts.load();
 	if (attempts >= MAX_RECONNECT_ATTEMPTS) {
 		blog(LOG_WARNING, "[RemoteTranscriber] Reconnect limit reached (%d). Halting auto-reconnect.", MAX_RECONNECT_ATTEMPTS);
+		m_connecting.store(false);
+		m_connected.store(false);
 		if (m_status_cb)
-			m_status_cb("Disconnected");
+			m_status_cb("Connection failed");
 		return;
 	}
 
 	m_reconnect_attempts.fetch_add(1);
 	int cur = m_reconnect_attempts.load();
-	int delay_sec = 2 * cur; // 2s, 4s, 6s backoff
+	int delay_sec = 2 * cur;
+	if (delay_sec > 5) delay_sec = 5;
 
 	if (m_status_cb)
-		m_status_cb("Connecting (" + std::to_string(cur) + "/3)...");
+		m_status_cb("Connecting (" + std::to_string(cur) + "/" + std::to_string(MAX_RECONNECT_ATTEMPTS) + ")...");
 
 	if (m_reconnect_timer) {
 		asio::error_code tec;
@@ -678,10 +690,16 @@ void RemoteTranscriber::schedule_reconnect()
 	auto timer = m_reconnect_timer;
 	timer->async_wait([this, timer, alive = m_alive](const asio::error_code &ec) {
 		if (!*alive) return;
-		if (!ec && m_running.load() && !m_url.empty() && m_reconnect_attempts.load() < MAX_RECONNECT_ATTEMPTS) {
+		if (!ec && m_running.load() && !m_url.empty() && m_reconnect_attempts.load() <= MAX_RECONNECT_ATTEMPTS) {
 			blog(LOG_INFO, "[RemoteTranscriber] Retrying connection (attempt %d/%d)...",
 			     m_reconnect_attempts.load(), MAX_RECONNECT_ATTEMPTS);
 			connect();
+		} else if (!ec && m_running.load()) {
+			blog(LOG_WARNING, "[RemoteTranscriber] Reconnect limit reached (%d). Halting auto-reconnect.", MAX_RECONNECT_ATTEMPTS);
+			m_connecting.store(false);
+			m_connected.store(false);
+			if (m_status_cb)
+				m_status_cb("Connection failed");
 		}
 	});
 }
@@ -794,6 +812,15 @@ void RemoteTranscriber::on_close(websocketpp::connection_hdl hdl)
 			m_status_cb("AI Service Offline (Worker unavailable)");
 		}
 		blog(LOG_WARNING, "[RemoteTranscriber] AI Worker node is offline. Halting reconnect.");
+		return;
+	}
+
+	// Verificar si este cierre fue iniciado intencionalmente por connect() para reemplazar
+	// la conexión anterior. En ese caso NO debemos reconectar — ya hay una nueva conexión
+	// siendo establecida. m_connecting sigue en true y será reseteado por on_open().
+	if (m_intentional_close.exchange(false, std::memory_order_acq_rel)) {
+		blog(LOG_INFO, "[RemoteTranscriber] Cierre intencional en on_close() — nueva conexión ya en progreso. "
+		               "Omitiendo schedule_reconnect().");
 		return;
 	}
 

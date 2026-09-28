@@ -131,8 +131,12 @@ private:
 	std::atomic<bool> m_connecting{false};
 	std::atomic<bool> m_running{true};
 	std::atomic<bool> m_auto_connect{false};
-	std::atomic<int> m_reconnect_attempts{0};
-	static constexpr int MAX_RECONNECT_ATTEMPTS = 3;
+	// true cuando connect() cierra el handle viejo intencionalmente para reemplazarlo.
+	// on_close() lo verifica: si es true, no llama schedule_reconnect() porque ya hay
+	// una nueva conexión siendo establecida, evitando que m_connecting quede bloqueado.
+	std::atomic<bool> m_intentional_close{false};
+	std::atomic<int>  m_reconnect_attempts{0};
+	static constexpr int MAX_RECONNECT_ATTEMPTS = 15;
 	std::shared_ptr<std::atomic<bool>> m_alive;
 	std::shared_ptr<asio::steady_timer> m_reconnect_timer;
 

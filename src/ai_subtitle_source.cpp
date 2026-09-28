@@ -868,8 +868,8 @@ static void my_font_update(void *data, obs_data_t *settings)
 		obs_data_t *text_settings = obs_data_create();
 		obs_data_set_string(text_settings, "text", ctx->displayed_text.c_str());
 
-		int opacity_to_set = (ctx->anim_state == SubtitleAnimState::ANIM_FADE_IN) ? 0 : text_opacity;
-		int outline_op_to_set = (ctx->anim_state == SubtitleAnimState::ANIM_FADE_IN) ? 0 : outline_opacity;
+		int opacity_to_set = text_opacity;
+		int outline_op_to_set = outline_opacity;
 
 		apply_text_color(text_settings, text_color);
 		obs_data_set_int(text_settings, "opacity", opacity_to_set);
@@ -958,8 +958,8 @@ static void my_font_update(void *data, obs_data_t *settings)
 		obs_data_set_obj(lang_settings, "font", l_font);
 		obs_data_release(l_font);
 
-		int lang_op_to_set = (ctx->anim_state == SubtitleAnimState::ANIM_FADE_IN) ? 0 : 100;
-		int lang_outline_op_to_set = (ctx->anim_state == SubtitleAnimState::ANIM_FADE_IN) ? 0 : 100;
+		int lang_op_to_set = 100;
+		int lang_outline_op_to_set = 100;
 
 		apply_text_color(lang_settings, lang_color);
 		obs_data_set_int(lang_settings, "opacity", lang_op_to_set);
@@ -982,14 +982,6 @@ static void my_font_update(void *data, obs_data_t *settings)
 		obs_data_release(bg_settings);
 		ctx->cached_bg_color = bg_color;
 		ctx->last_rendered_bg_color = bg_color;
-	} else if (ctx->anim_state == SubtitleAnimState::ANIM_FADE_IN && ctx->cached_bg_color != -1) {
-		obs_data_t *bg_settings = obs_data_create();
-		obs_data_set_int(bg_settings, "color", (ctx->cached_bg_color & 0x00FFFFFF));
-		obs_data_set_int(bg_settings, "width", 1);
-		obs_data_set_int(bg_settings, "height", 1);
-		obs_source_update(ctx->color_font, bg_settings);
-		obs_data_release(bg_settings);
-		ctx->last_rendered_bg_color = (ctx->cached_bg_color & 0x00FFFFFF);
 	}
 }
 
@@ -1001,28 +993,13 @@ static void my_font_video_tick(void *data, float seconds)
 	const float fade_in_duration_ns = 350000000.0f;  // 350ms smooth ease-out
 	const float fade_out_duration_ns = 350000000.0f; // 350ms
 	
-	int target_opacity = ctx->last_rendered_opacity;
-
 	if (ctx->anim_state == SubtitleAnimState::ANIM_FADE_IN) {
-		if (ctx->anim_start_time > 0 && now - ctx->anim_start_time < (uint64_t)fade_in_duration_ns) {
-			float progress = (float)(now - ctx->anim_start_time) / fade_in_duration_ns;
-			// Cubic ease-out
-			progress = 1.0f - std::pow(1.0f - progress, 3.0f);
-			target_opacity = (int)(progress * 100.0f);
-		} else {
-			target_opacity = 100;
+		if (ctx->anim_start_time > 0 && now - ctx->anim_start_time >= (uint64_t)fade_in_duration_ns) {
 			ctx->anim_state = SubtitleAnimState::ANIM_VISIBLE;
 			ctx->is_new_sentence_anim = false;
 		}
 	} else if (ctx->anim_state == SubtitleAnimState::ANIM_FADE_OUT) {
-		if (ctx->anim_start_time > 0 && now - ctx->anim_start_time < (uint64_t)fade_out_duration_ns) {
-			float progress = (float)(now - ctx->anim_start_time) / fade_out_duration_ns;
-			// Smooth quadratic deceleration towards 0
-			float alpha = 1.0f - progress;
-			alpha = alpha * alpha;
-			target_opacity = (int)(alpha * 100.0f);
-		} else {
-			target_opacity = 0;
+		if (ctx->anim_start_time > 0 && now - ctx->anim_start_time >= (uint64_t)fade_out_duration_ns) {
 			ctx->anim_state = SubtitleAnimState::ANIM_IDLE;
 			ctx->displayed_text.clear();
 			ctx->cached_text.clear();
@@ -1031,58 +1008,16 @@ static void my_font_video_tick(void *data, float seconds)
 			ctx->current_bg_width = 0.0f;
 			ctx->current_bg_height = 0.0f;
 
-			// Clear text in text_font cleanly and reset opacity for both
+			// Clear text in text_font cleanly ONCE when fade out completes
 			obs_data_t *clear_settings = obs_data_create();
 			obs_data_set_string(clear_settings, "text", "");
-			obs_data_set_int(clear_settings, "opacity", 0);
 			obs_source_update(ctx->text_font, clear_settings);
 			obs_data_release(clear_settings);
 
 			obs_data_t *clear_lang_settings = obs_data_create();
-			obs_data_set_int(clear_lang_settings, "opacity", 0);
+			obs_data_set_string(clear_lang_settings, "text", "");
 			obs_source_update(ctx->lang_font, clear_lang_settings);
 			obs_data_release(clear_lang_settings);
-		}
-	} else if (ctx->anim_state == SubtitleAnimState::ANIM_VISIBLE) {
-		target_opacity = 100;
-	} else if (ctx->anim_state == SubtitleAnimState::ANIM_IDLE) {
-		target_opacity = 0;
-	}
-
-	if (target_opacity != ctx->last_rendered_opacity) {
-		ctx->last_rendered_opacity = target_opacity;
-
-		obs_data_t *text_settings = obs_data_create();
-		int new_outline_op = (int)(((float)target_opacity / 100.0f) * (float)ctx->cached_outline_opacity);
-		
-		obs_data_set_int(text_settings, "opacity", target_opacity);
-		obs_data_set_int(text_settings, "outline_opacity", new_outline_op);
-		obs_source_update(ctx->text_font, text_settings);
-		obs_data_release(text_settings);
-
-		// Badge remains full opacity
-		int badge_outline_op = (int)(((float)target_opacity / 100.0f) * 100.0f);
-		obs_data_t *lang_settings = obs_data_create();
-		obs_data_set_int(lang_settings, "opacity", target_opacity);
-		obs_data_set_int(lang_settings, "outline_opacity", badge_outline_op);
-		obs_source_update(ctx->lang_font, lang_settings);
-		obs_data_release(lang_settings);
-
-		// Also modulate the background rectangle alpha!
-		if (ctx->cached_bg_color != -1) {
-			uint32_t bg_a = (uint32_t)((ctx->cached_bg_color >> 24) & 0xFF);
-			uint32_t mod_a = (uint32_t)(bg_a * ((float)target_opacity / 100.0f));
-			long long current_bg = (ctx->cached_bg_color & 0x00FFFFFF) | ((long long)mod_a << 24);
-
-			if (current_bg != ctx->last_rendered_bg_color) {
-				obs_data_t *bg_settings = obs_data_create();
-				obs_data_set_int(bg_settings, "color", current_bg);
-				obs_data_set_int(bg_settings, "width", 1);
-				obs_data_set_int(bg_settings, "height", 1);
-				obs_source_update(ctx->color_font, bg_settings);
-				obs_data_release(bg_settings);
-				ctx->last_rendered_bg_color = current_bg;
-			}
 		}
 	}
 }

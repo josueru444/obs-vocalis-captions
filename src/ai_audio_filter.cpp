@@ -45,7 +45,8 @@ struct VadState {
 	size_t silence_ms = 0;
 	size_t speech_ms = 0;
 	size_t last_partial_ms = 0;
-	size_t sentence_id = 0;
+	// atomic: leído desde el worker y escrito también desde el UI thread (clear_active_filter_subtitles)
+	std::atomic<size_t> sentence_id{0};
 };
 
 struct AudioSegment {
@@ -125,6 +126,15 @@ struct ai_filter_data {
 
 	bool was_skipping{false};
 	std::atomic<bool> is_paused{false};
+	// Señal del UI thread al worker para que aplique un reset VAD thread-safe.
+	// El UI thread solo activa este flag; el worker lo consume en su próxima iteración (≤50 ms).
+	std::atomic<bool> clear_requested{false};
+
+	int last_synced_max_lines{0};
+	int last_synced_auto_clear{-1};
+	int last_synced_width{0};
+	int last_synced_font_size{0};
+	uint64_t last_source_enum_time{0};
 };
 
 static std::mutex s_filters_mutex;
@@ -265,18 +275,53 @@ static bool is_repetitive(const std::string &text)
 	if (words.size() < 4)
 		return false;
 
-	std::unordered_map<std::string, int> bigram_counts;
-	for (size_t i = 0; i + 1 < words.size(); ++i) {
-		std::string bigram = words[i] + " " + words[i + 1];
-		bigram_counts[bigram]++;
-		if (bigram_counts[bigram] >= 3)
-			return true;
+	// 1. Detect consecutive single-word loops (e.g. "gracias gracias gracias gracias")
+	int consec_word = 1;
+	for (size_t i = 1; i < words.size(); ++i) {
+		if (words[i] == words[i - 1]) {
+			consec_word++;
+			if (consec_word >= 3)
+				return true;
+		} else {
+			consec_word = 1;
+		}
 	}
 
-	std::unordered_set<std::string> unique_words(words.begin(), words.end());
-	float unique_ratio = (float)unique_words.size() / (float)words.size();
-	if (unique_ratio < 0.35f)
-		return true;
+	// 2. Detect consecutive bigram loops (e.g. "thank you thank you thank you")
+	if (words.size() >= 6) {
+		int consec_bigram = 1;
+		for (size_t i = 2; i + 1 < words.size(); i += 2) {
+			if (words[i] == words[i - 2] && words[i + 1] == words[i - 1]) {
+				consec_bigram++;
+				if (consec_bigram >= 3)
+					return true;
+			} else {
+				consec_bigram = 1;
+			}
+		}
+	}
+
+	// 3. Detect consecutive trigram loops (e.g. "suscribete a mi canal suscribete a mi canal")
+	if (words.size() >= 9) {
+		int consec_trigram = 1;
+		for (size_t i = 3; i + 2 < words.size(); i += 3) {
+			if (words[i] == words[i - 3] && words[i + 1] == words[i - 2] && words[i + 2] == words[i - 1]) {
+				consec_trigram++;
+				if (consec_trigram >= 3)
+					return true;
+			} else {
+				consec_trigram = 1;
+			}
+		}
+	}
+
+	// 4. Low vocabulary diversity only on short segments (hallucination burst)
+	if (words.size() >= 8 && words.size() <= 35) {
+		std::unordered_set<std::string> unique_words(words.begin(), words.end());
+		float unique_ratio = (float)unique_words.size() / (float)words.size();
+		if (unique_ratio < 0.28f)
+			return true;
+	}
 
 	return false;
 }
@@ -323,17 +368,22 @@ static std::string sanitize_text(const std::string &text)
 	for (char c : result) {
 		lower_res += std::tolower(static_cast<unsigned char>(c));
 	}
-	if (lower_res.find("thanks for watching") != std::string::npos ||
-	    lower_res.find("subtitles by") != std::string::npos ||
-	    lower_res.find("subtitled by") != std::string::npos ||
-	    lower_res.find("amara.org") != std::string::npos ||
-	    lower_res.find("subscribe") != std::string::npos ||
-	    lower_res.find("suscríbete") != std::string::npos) {
-		return "";
+	// Filter common Whisper hallucination artifacts (only when the segment is short and predominantly the artifact)
+	if (result.length() < 50) {
+		if (lower_res.find("thanks for watching") != std::string::npos ||
+		    lower_res.find("subtitles by") != std::string::npos ||
+		    lower_res.find("subtitled by") != std::string::npos ||
+		    lower_res.find("amara.org") != std::string::npos ||
+		    lower_res.find("subscribe") != std::string::npos ||
+		    lower_res.find("suscríbete") != std::string::npos) {
+			return "";
+		}
 	}
 
-	if (is_repetitive(result))
+	if (is_repetitive(result)) {
+		blog(LOG_DEBUG, "[AI Translator] Suppressed repetitive text: '%s'", result.c_str());
 		return "";
+	}
 
 	return result;
 }
@@ -355,6 +405,45 @@ static void _flush_segment(ai_filter_data *filter_data);
 static void transcription_worker(ai_filter_data *data)
 {
 	while (!data->stop_worker.load()) {
+
+		// ── Aplicar clear solicitado desde el UI thread de forma thread-safe ─────────────────
+		// El UI thread solo activa clear_requested; el worker lo aplica aquí donde es el único
+		// propietario del estado VAD (speech_frames, preroll, overlap_buffer, vad_accum_buffer).
+		if (data->clear_requested.exchange(false, std::memory_order_acq_rel)) {
+			blog(LOG_INFO, "[AI Translator] Worker: aplicando clear VAD solicitado desde UI thread");
+
+			// 1. Resetear máquina de estados VAD
+			data->vad.speaking = false;
+			data->vad.speech_frames.clear();
+			data->vad.preroll.clear();
+			data->vad.overlap_buffer.clear();
+			data->vad_accum_buffer.clear();
+			data->vad.speech_ms = 0;
+			data->vad.silence_ms = 0;
+			data->vad.last_partial_ms = 0;
+			data->current_vad_prob.store(0.0f, std::memory_order_relaxed);
+
+			// 2. Resetear contexto Silero VAD si está cargado
+			if (data->vad_ctx)
+				whisper_vad_reset_state(data->vad_ctx);
+
+			// 3. Purgar segment_queue y devolver buffers al pool
+			{
+				std::lock_guard<std::mutex> q_lock(data->queue_mutex);
+				while (!data->segment_queue.empty()) {
+					AudioSegment &front = data->segment_queue.front();
+					if (front.audio) {
+						front.audio->clear();
+						std::lock_guard<std::mutex> pool_lock(data->pool_mutex);
+						data->buffer_pool.push_back(front.audio);
+					}
+					data->segment_queue.pop();
+				}
+			}
+
+			blog(LOG_INFO, "[AI Translator] Worker: clear VAD completado, sentence_id=%zu",
+			     data->vad.sentence_id.load(std::memory_order_relaxed));
+		}
 
 		// Consume raw PCM frames from queue
 		{
@@ -479,7 +568,7 @@ static void transcription_worker(ai_filter_data *data)
 							seg.audio = get_audio_buffer(data);
 							*seg.audio = data->vad.speech_frames;
 							seg.is_final = false;
-							seg.sentence_id = data->vad.sentence_id;
+							seg.sentence_id = data->vad.sentence_id.load(std::memory_order_relaxed);
 							{
 								std::lock_guard<std::mutex> lock(data->queue_mutex);
 								data->segment_queue.push(seg);
@@ -509,7 +598,7 @@ static void transcription_worker(ai_filter_data *data)
 									seg.audio = get_audio_buffer(data);
 									*seg.audio = data->vad.speech_frames;
 									seg.is_final = false;
-									seg.sentence_id = data->vad.sentence_id;
+									seg.sentence_id = data->vad.sentence_id.load(std::memory_order_relaxed);
 									{
 										std::lock_guard<std::mutex> lock(data->queue_mutex);
 										data->segment_queue.push(seg);
@@ -808,6 +897,15 @@ void trigger_active_filter_disconnect(void *filter_ptr) {
 	ai_filter_data* fd = get_filter_locked(filter_ptr);
 	if (fd && fd->use_remote_transcription && fd->remote_client) {
 		blog(LOG_INFO, "[AI Translator] Triggering manual disconnect from UI");
+		fd->auto_connect = false;
+		if (fd->context) {
+			obs_data_t *s = obs_source_get_settings(fd->context);
+			if (s) {
+				obs_data_set_bool(s, "auto_connect", false);
+				obs_source_update(fd->context, s);
+				obs_data_release(s);
+			}
+		}
 		fd->remote_client->trigger_disconnect();
 		{
 			std::lock_guard<std::mutex> slock(fd->status_mutex);
@@ -970,54 +1068,39 @@ void toggle_active_filter_pause(void *filter_ptr) {
 	}
 }
 
+
 void clear_active_filter_subtitles(void *filter_ptr) {
 	std::lock_guard<std::mutex> lock(s_filters_mutex);
 	ai_filter_data* fd = get_filter_locked(filter_ptr);
 	if (fd) {
-		blog(LOG_INFO, "[AI Translator] Clearing active subtitles and audio queues from UI...");
+		blog(LOG_INFO, "[AI Translator] Clear solicitado desde UI — señalizando worker thread...");
 
-		// 1. Purge raw PCM queue
+		// 1. Purgar raw PCM queue (seguro: raw_pcm_mutex protege este deque)
 		{
 			std::lock_guard<std::mutex> raw_lock(fd->raw_pcm_mutex);
 			fd->pcm_raw_queue.clear();
 		}
 
-		// 2. Purge segment queue and return buffers to pool
-		{
-			std::lock_guard<std::mutex> q_lock(fd->queue_mutex);
-			while (!fd->segment_queue.empty()) {
-				if (fd->segment_queue.front().audio) {
-					fd->segment_queue.front().audio->clear();
-					std::lock_guard<std::mutex> pool_lock(fd->pool_mutex);
-					fd->buffer_pool.push_back(fd->segment_queue.front().audio);
-				}
-				fd->segment_queue.pop();
-			}
-		}
+		// 2. Avanzar sentence_id atómicamente para invalidar respuestas en vuelo del servidor.
+		//    El worker leerá el nuevo ID en su próxima iteración.
+		fd->vad.sentence_id.fetch_add(1, std::memory_order_relaxed);
 
-		// 3. Reset VAD state machine and buffers
-		fd->vad.speaking = false;
-		fd->vad.speech_frames.clear();
-		fd->vad.preroll.clear();
-		fd->vad.overlap_buffer.clear();
-		fd->vad.speech_ms = 0;
-		fd->vad.silence_ms = 0;
-		fd->vad.last_partial_ms = 0;
-		// Advance sentence ID to invalidate any in-flight or delayed server responses
-		fd->vad.sentence_id++;
+		// 3. Señalizar al worker thread para que aplique el reset VAD de forma thread-safe.
+		//    El worker es el único propietario legítimo de vad.speaking, vad.speech_frames,
+		//    vad.preroll, vad.overlap_buffer y vad_accum_buffer. Modificarlos desde el UI
+		//    thread sin sincronización es una data race (UB en C++). El worker aplicará
+		//    el reset al inicio de su próxima iteración (latencia máxima: 50 ms).
+		fd->clear_requested.store(true, std::memory_order_release);
 
-		// 4. Reset Silero VAD state if active
-		if (fd->vad_ctx) {
-			whisper_vad_reset_state(fd->vad_ctx);
-		}
-
-		// 5. Clear animator display state
+		// 4. Limpiar el estado del animator (tiene su propio mutex interno — thread-safe)
 		if (fd->animator) {
 			fd->animator->clear();
 		}
 
-		// 6. Push clear to target subtitle source
+		// 5. Enviar clear inmediato al source de subtítulos para que la pantalla se vacíe
 		update_subtitle_source(fd, "", true, (size_t)-1);
+
+		blog(LOG_INFO, "[AI Translator] Clear UI completado. Worker aplicará reset VAD en próxima iteración (<50ms).");
 	}
 }
 
@@ -1493,6 +1576,28 @@ static void update_obs_text_source(ai_filter_data *data, const std::string &disp
 		}
 	}
 
+	// Automatic fallback: if target source not found or deleted, bind to any available fuente_subtitulos_ia
+	uint64_t now_ms = os_gettime_ns() / 1000000ULL;
+	if (!custom_source && (now_ms - data->last_source_enum_time > 1500ULL)) {
+		data->last_source_enum_time = now_ms;
+		obs_enum_sources(
+			[](void *p, obs_source_t *source) {
+				auto *target = (obs_source_t **)p;
+				if (strcmp(obs_source_get_unversioned_id(source), "fuente_subtitulos_ia") == 0) {
+					*target = obs_source_get_ref(source);
+					return false;
+				}
+				return true;
+			},
+			&custom_source);
+		if (custom_source) {
+			data->target_source_name = obs_source_get_name(custom_source);
+			data->subtitle_weak_ref = obs_source_get_weak_source(custom_source);
+			blog(LOG_INFO, "[AI Translator] Target subtitle source automatically rebound to active source '%s'",
+			     data->target_source_name.c_str());
+		}
+	}
+
 	if (custom_source != nullptr) {
 		std::string lang = data->target_language;
 		if (lang.empty() || lang == "original") lang = data->current_language;
@@ -1501,7 +1606,7 @@ static void update_obs_text_source(ai_filter_data *data, const std::string &disp
 
 		obs_data_t *settings = obs_source_get_settings(custom_source);
 
-		// Synchronize max_lines, auto_clear, and layout metrics dynamically from the subtitle source properties
+		// Synchronize max_lines, auto_clear, and layout metrics only when values change
 		int src_max_lines = (int)obs_data_get_int(settings, "max_lines");
 		int src_auto_clear = (int)obs_data_get_int(settings, "auto_clear_seconds");
 		int src_width = (int)obs_data_get_int(settings, "custom_width");
@@ -1510,12 +1615,20 @@ static void update_obs_text_source(ai_filter_data *data, const std::string &disp
 		if (font_obj) obs_data_release(font_obj);
 
 		if (data->animator) {
-			if (src_max_lines > 0)
+			if (src_max_lines > 0 && src_max_lines != data->last_synced_max_lines) {
+				data->last_synced_max_lines = src_max_lines;
 				data->animator->set_max_lines((size_t)src_max_lines);
-			if (src_auto_clear > 0)
+			}
+			if (src_auto_clear >= 0 && src_auto_clear != data->last_synced_auto_clear) {
+				data->last_synced_auto_clear = src_auto_clear;
 				data->animator->set_auto_clear_seconds(src_auto_clear);
-			if (src_width > 0 && src_font_size > 0)
+			}
+			if (src_width > 0 && src_font_size > 0 &&
+			    (src_width != data->last_synced_width || src_font_size != data->last_synced_font_size)) {
+				data->last_synced_width = src_width;
+				data->last_synced_font_size = src_font_size;
 				data->animator->set_layout_metrics(src_width, src_font_size);
+			}
 		}
 
 		obs_data_set_string(settings, "text", display_text.c_str());
@@ -1623,8 +1736,6 @@ static void *ai_filter_create(obs_data_t *settings, obs_source_t *source)
 			}
 			std::string texto = sanitize_text(chosen);
 			if (!texto.empty() || r.is_final) {
-				blog(LOG_INFO, "[AI Translator] <- Remote (%s): %s",
-				     r.is_final ? "FINAL" : "PARTIAL", texto.c_str());
 				update_subtitle_source(data, texto, r.is_final, r.sentence_id);
 			}
 		};
@@ -1826,7 +1937,7 @@ static void _flush_segment(ai_filter_data *filter_data)
 		seg.audio = get_audio_buffer(filter_data);
 		*seg.audio = filter_data->vad.speech_frames;
 		seg.is_final = true;
-		seg.sentence_id = filter_data->vad.sentence_id;
+		seg.sentence_id = filter_data->vad.sentence_id.load(std::memory_order_relaxed);
 
 		{
 			std::lock_guard<std::mutex> lock(filter_data->queue_mutex);
@@ -1834,7 +1945,7 @@ static void _flush_segment(ai_filter_data *filter_data)
 		}
 		filter_data->cv.notify_one();
 
-		filter_data->vad.sentence_id++;
+		filter_data->vad.sentence_id.fetch_add(1, std::memory_order_relaxed);
 
 		size_t overlap_samples = OVERLAP_MS * 16;
 		if (filter_data->vad.speech_frames.size() > overlap_samples) {
@@ -1863,40 +1974,37 @@ static struct obs_audio_data *ai_filter_audio(void *data, struct obs_audio_data 
 {
 	ai_filter_data *filter_data = static_cast<ai_filter_data *>(data);
 
+	bool remote_active = filter_data->remote_client != nullptr && filter_data->remote_client->is_connected();
+	bool local_active = filter_data->processor != nullptr;
+	bool has_backend = remote_active || local_active;
+	bool should_skip = !has_backend;
+
 	// Check if parent source is muted or inactive
 	obs_source_t *parent = obs_filter_get_parent(filter_data->context);
 	if (parent) {
 		bool is_muted = obs_source_muted(parent);
 		bool is_active = obs_source_active(parent);
-		bool should_skip = is_muted || !is_active;
+		should_skip = should_skip || is_muted || !is_active;
+	}
 
-		if (filter_data->was_skipping != should_skip) {
-			blog(LOG_INFO, "[AI Translator] Audio processing %s (muted=%d, active=%d)", 
-				should_skip ? "PAUSED (Muted/Inactive)" : "RESUMED", is_muted, is_active);
-			filter_data->was_skipping = should_skip;
-			if (should_skip) {
-				filter_data->vad.speaking = false;
-				filter_data->vad.speech_ms = 0;
-				filter_data->vad.silence_ms = 0;
-				filter_data->vad_accum_buffer.clear();
-				filter_data->current_vad_prob.store(0.0f, std::memory_order_relaxed);
-				if (filter_data->vad_ctx)
-					whisper_vad_reset_state(filter_data->vad_ctx);
-			}
-		}
-
-		if (should_skip || filter_data->is_paused.load()) {
-			return audio;
+	if (filter_data->was_skipping != should_skip) {
+		blog(LOG_INFO, "[AI Translator] Audio processing %s (no_backend=%d)", 
+			should_skip ? "PAUSED" : "RESUMED", !has_backend);
+		filter_data->was_skipping = should_skip;
+		if (should_skip) {
+			filter_data->vad.speaking = false;
+			filter_data->vad.speech_ms = 0;
+			filter_data->vad.silence_ms = 0;
+			filter_data->vad_accum_buffer.clear();
+			filter_data->current_vad_prob.store(0.0f, std::memory_order_relaxed);
+			if (filter_data->vad_ctx)
+				whisper_vad_reset_state(filter_data->vad_ctx);
 		}
 	}
 
-	if (filter_data->is_paused.load()) {
+	if (should_skip || filter_data->is_paused.load()) {
 		return audio;
 	}
-
-	// Only process if a transcription backend is active
-	bool has_backend =
-		(filter_data->processor != nullptr || filter_data->remote_client != nullptr);
 
 	if (has_backend) {
 		size_t num_samples = audio->frames;

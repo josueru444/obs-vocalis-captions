@@ -1732,7 +1732,9 @@ void TranslatorDock::refreshStatus()
                 );
             } else {
                 m_btnVocalisConnect->setEnabled(true);
-                m_lblVocalisConnText->setText("Disconnected");
+                QString failOrDisc = (info.connection_status.find("fail") != std::string::npos ||
+                                      info.connection_status.find("Fail") != std::string::npos) ? "Failed" : "Disconnected";
+                m_lblVocalisConnText->setText(failOrDisc);
                 m_lblVocalisConnText->setStyleSheet("font-size: 7.5pt; font-weight: 600; color: #94a3b8; background: transparent; border: none;");
                 m_btnVocalisConnect->setText("Connect");
                 m_btnVocalisConnect->setStyleSheet(
@@ -1809,7 +1811,9 @@ void TranslatorDock::refreshStatus()
                 );
             } else {
                 m_btnConnect->setEnabled(true);
-                m_lblConnectionText->setText("Disconnected");
+                QString failOrDisc = (info.connection_status.find("fail") != std::string::npos ||
+                                      info.connection_status.find("Fail") != std::string::npos) ? "Failed" : "Disconnected";
+                m_lblConnectionText->setText(failOrDisc);
                 m_lblConnectionText->setStyleSheet("font-size: 7.5pt; font-weight: 600; color: #8e9099;");
                 m_btnConnect->setText("Connect");
                 m_btnConnect->setStyleSheet(
@@ -1902,13 +1906,17 @@ void TranslatorDock::onConnectToggle()
                           info.connection_status.find("Emergency") != std::string::npos);
 
     if (isMaintenance) {
-        QMessageBox::warning(
+        auto ret = QMessageBox::question(
             this,
             "Emergency Maintenance",
-            "The Vocalis platform is currently undergoing emergency maintenance.\n\n"
-            "Live streaming and speech translation are temporarily disabled. Please try again later."
+            "The platform was reported to be in maintenance mode.\n\n"
+            "Do you want to attempt connecting anyway?",
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No
         );
-        return;
+        if (ret != QMessageBox::Yes) {
+            return;
+        }
     }
 
     bool isConnecting = (info.connection_status.find("Connecting") != std::string::npos ||
