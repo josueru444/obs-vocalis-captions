@@ -1,5 +1,7 @@
 # Vocalis Captions para OBS
 
+[Sitio oficial de Vocalis Captions](https://vocaliscaptions.xyz/) · [Descargas del plugin](https://github.com/josueru444/obs-vocalis-captions/releases)
+
 Plugin de transcripción de voz a texto (STT), traducción en tiempo real y renderizado de subtítulos estilizados en vivo para OBS Studio.
 
 El plugin admite dos modos operativos principales: inferencia local y privada mediante [whisper.cpp](https://github.com/ggerganov/whisper.cpp) con aceleración por hardware (Vulkan/CPU), o conexión en streaming a un backend remoto de inteligencia artificial mediante WebSockets y compresión de audio Opus.
