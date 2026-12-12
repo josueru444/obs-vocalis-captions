@@ -1,4 +1,5 @@
 #include "ai_subtitle_source.h"
+#include <obs-module.h>
 #include <stdlib.h>
 #include <string.h>
 #include <string>
@@ -602,62 +603,62 @@ static obs_properties_t *my_font_get_properties(void *data)
 	// 1. Group: Presets
 	obs_properties_t *group_presets = obs_properties_create();
 	obs_property_t *p_preset = obs_properties_add_list(
-		group_presets, "style_preset", "Plantilla de Estilo:",
+		group_presets, "style_preset", "Style Preset:",
 		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(p_preset, "Personalizado (Sin cambios automáticos)", "custom");
-	obs_property_list_add_string(p_preset, "Netflix / Cine (Fondo translúcido + Sombra)", "netflix");
-	obs_property_list_add_string(p_preset, "Pill Minimalista (Tarjeta moderna)", "minimal_pill");
-	obs_property_list_add_string(p_preset, "Anime / Fansub (Amarillo + Borde grueso)", "anime_fansub");
-	obs_property_list_add_string(p_preset, "Cyberpunk / Neón (Cian + Borde magenta)", "cyberpunk_neon");
-	obs_property_list_add_string(p_preset, "Alto Contraste / Accesibilidad (Amarillo + Fondo negro)", "high_contrast");
+	obs_property_list_add_string(p_preset, "Custom (Manual configuration)", "custom");
+	obs_property_list_add_string(p_preset, "Netflix / Cinema (Translucent background + Shadow)", "netflix");
+	obs_property_list_add_string(p_preset, "Minimalist Pill (Modern floating card)", "minimal_pill");
+	obs_property_list_add_string(p_preset, "Anime / Fansub (Yellow + Thick black stroke)", "anime_fansub");
+	obs_property_list_add_string(p_preset, "Cyberpunk / Neon (Cyan + Magenta stroke)", "cyberpunk_neon");
+	obs_property_list_add_string(p_preset, "High Contrast / Accessibility (Yellow + Solid black card)", "high_contrast");
 
 	obs_property_set_modified_callback(p_preset, on_style_preset_changed);
 
-	obs_properties_add_group(props, "grp_presets", "1. Plantillas de Diseño",
+	obs_properties_add_group(props, "grp_presets", "1. Design Presets",
 				 OBS_GROUP_NORMAL, group_presets);
 
 	// 2. Group: Font & Colors
 	obs_properties_t *group_appearance = obs_properties_create();
-	obs_properties_add_font(group_appearance, "font", "Tipografía:");
-	obs_properties_add_color_alpha(group_appearance, "text_color", "Color del Texto:");
-	obs_properties_add_color_alpha(group_appearance, "bg_color", "Color de Fondo:");
-	obs_properties_add_bool(group_appearance, "outline", "Contorno / Sombra de Texto");
-	obs_properties_add_int(group_appearance, "outline_size", "Grosor de la Sombra / Contorno:", 1, 20, 1);
-	obs_properties_add_int(group_appearance, "outline_opacity", "Opacidad de la Sombra / Contorno (%):", 0, 100, 1);
-	obs_properties_add_color_alpha(group_appearance, "outline_color", "Color de la Sombra / Contorno:");
+	obs_properties_add_font(group_appearance, "font", "Font Family & Style:");
+	obs_properties_add_color_alpha(group_appearance, "text_color", "Text Color:");
+	obs_properties_add_color_alpha(group_appearance, "bg_color", "Card / Background Color:");
+	obs_properties_add_bool(group_appearance, "outline", "Text Outline / Drop Shadow");
+	obs_properties_add_int(group_appearance, "outline_size", "Outline / Shadow Thickness:", 1, 20, 1);
+	obs_properties_add_int(group_appearance, "outline_opacity", "Outline / Shadow Opacity (%):", 0, 100, 1);
+	obs_properties_add_color_alpha(group_appearance, "outline_color", "Outline / Shadow Color:");
 
-	obs_properties_add_group(props, "grp_appearance", "2. Tipografía y Colores",
+	obs_properties_add_group(props, "grp_appearance", "2. Typography & Colors",
 				 OBS_GROUP_NORMAL, group_appearance);
 
 	// 3. Group: Language Badge
 	obs_properties_t *group_badge = obs_properties_create();
-	obs_properties_add_bool(group_badge, "show_lang_badge", "Mostrar Indicador de Idioma (Badge)");
+	obs_properties_add_bool(group_badge, "show_lang_badge", "Show Language Badge");
 	obs_property_t *p_badge_style = obs_properties_add_list(
-		group_badge, "lang_badge_style", "Estilo del Indicador:",
+		group_badge, "lang_badge_style", "Badge Style:",
 		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(p_badge_style, "Compacto Superior (Encabezado)", "header");
-	obs_property_list_add_string(p_badge_style, "En Línea ([ES] Texto...)", "inline");
+	obs_property_list_add_string(p_badge_style, "Top Header (Compact)", "header");
+	obs_property_list_add_string(p_badge_style, "Inline ([EN] Text...)", "inline");
 
-	obs_properties_add_int_slider(group_badge, "lang_badge_font_size", "Tamaño de Fuente del Indicador:", 10, 64, 1);
-	obs_properties_add_color_alpha(group_badge, "lang_badge_color", "Color del Texto del Indicador:");
+	obs_properties_add_int_slider(group_badge, "lang_badge_font_size", "Badge Font Size:", 10, 64, 1);
+	obs_properties_add_color_alpha(group_badge, "lang_badge_color", "Badge Text Color:");
 
-	obs_properties_add_group(props, "grp_badge", "3. Indicador de Idioma (Badge)",
+	obs_properties_add_group(props, "grp_badge", "3. Language Badge",
 				 OBS_GROUP_NORMAL, group_badge);
 
 	// 4. Group: Layout & Format
 	obs_properties_t *group_layout = obs_properties_create();
 	obs_property_t *p_align = obs_properties_add_list(
-		group_layout, "align", "Alineación Horizontal:",
+		group_layout, "align", "Text Alignment:",
 		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(p_align, "Izquierda", "left");
-	obs_property_list_add_string(p_align, "Centro", "center");
-	obs_property_list_add_string(p_align, "Derecha", "right");
+	obs_property_list_add_string(p_align, "Left", "left");
+	obs_property_list_add_string(p_align, "Center", "center");
+	obs_property_list_add_string(p_align, "Right", "right");
 
-	obs_properties_add_int(group_layout, "custom_width", "Ancho del Contenedor (píxeles):", 100, 4096, 10);
-	obs_properties_add_bool(group_layout, "fixed_bg_width", "Fondo de Ancho Fijo (Usa el ancho completo)");
-	obs_properties_add_int(group_layout, "max_lines", "Máximo de Líneas visibles:", 1, 10, 1);
+	obs_properties_add_int(group_layout, "custom_width", "Container Width (pixels):", 100, 4096, 10);
+	obs_properties_add_bool(group_layout, "fixed_bg_width", "Fixed Width Background (Spans entire container)");
+	obs_properties_add_int(group_layout, "max_lines", "Maximum Visible Lines:", 1, 10, 1);
 
-	obs_properties_add_group(props, "grp_layout", "4. Dimensiones y Alineación en Pantalla",
+	obs_properties_add_group(props, "grp_layout", "4. Layout & Sizing",
 				 OBS_GROUP_NORMAL, group_layout);
 
 	return props;
@@ -868,8 +869,8 @@ static void my_font_update(void *data, obs_data_t *settings)
 		obs_data_t *text_settings = obs_data_create();
 		obs_data_set_string(text_settings, "text", ctx->displayed_text.c_str());
 
-		int opacity_to_set = (ctx->anim_state == SubtitleAnimState::ANIM_FADE_IN) ? 0 : text_opacity;
-		int outline_op_to_set = (ctx->anim_state == SubtitleAnimState::ANIM_FADE_IN) ? 0 : outline_opacity;
+		int opacity_to_set = text_opacity;
+		int outline_op_to_set = outline_opacity;
 
 		apply_text_color(text_settings, text_color);
 		obs_data_set_int(text_settings, "opacity", opacity_to_set);
@@ -958,8 +959,8 @@ static void my_font_update(void *data, obs_data_t *settings)
 		obs_data_set_obj(lang_settings, "font", l_font);
 		obs_data_release(l_font);
 
-		int lang_op_to_set = (ctx->anim_state == SubtitleAnimState::ANIM_FADE_IN) ? 0 : 100;
-		int lang_outline_op_to_set = (ctx->anim_state == SubtitleAnimState::ANIM_FADE_IN) ? 0 : 100;
+		int lang_op_to_set = 100;
+		int lang_outline_op_to_set = 100;
 
 		apply_text_color(lang_settings, lang_color);
 		obs_data_set_int(lang_settings, "opacity", lang_op_to_set);
@@ -982,14 +983,6 @@ static void my_font_update(void *data, obs_data_t *settings)
 		obs_data_release(bg_settings);
 		ctx->cached_bg_color = bg_color;
 		ctx->last_rendered_bg_color = bg_color;
-	} else if (ctx->anim_state == SubtitleAnimState::ANIM_FADE_IN && ctx->cached_bg_color != -1) {
-		obs_data_t *bg_settings = obs_data_create();
-		obs_data_set_int(bg_settings, "color", (ctx->cached_bg_color & 0x00FFFFFF));
-		obs_data_set_int(bg_settings, "width", 1);
-		obs_data_set_int(bg_settings, "height", 1);
-		obs_source_update(ctx->color_font, bg_settings);
-		obs_data_release(bg_settings);
-		ctx->last_rendered_bg_color = (ctx->cached_bg_color & 0x00FFFFFF);
 	}
 }
 
@@ -1001,28 +994,13 @@ static void my_font_video_tick(void *data, float seconds)
 	const float fade_in_duration_ns = 350000000.0f;  // 350ms smooth ease-out
 	const float fade_out_duration_ns = 350000000.0f; // 350ms
 	
-	int target_opacity = ctx->last_rendered_opacity;
-
 	if (ctx->anim_state == SubtitleAnimState::ANIM_FADE_IN) {
-		if (ctx->anim_start_time > 0 && now - ctx->anim_start_time < (uint64_t)fade_in_duration_ns) {
-			float progress = (float)(now - ctx->anim_start_time) / fade_in_duration_ns;
-			// Cubic ease-out
-			progress = 1.0f - std::pow(1.0f - progress, 3.0f);
-			target_opacity = (int)(progress * 100.0f);
-		} else {
-			target_opacity = 100;
+		if (ctx->anim_start_time > 0 && now - ctx->anim_start_time >= (uint64_t)fade_in_duration_ns) {
 			ctx->anim_state = SubtitleAnimState::ANIM_VISIBLE;
 			ctx->is_new_sentence_anim = false;
 		}
 	} else if (ctx->anim_state == SubtitleAnimState::ANIM_FADE_OUT) {
-		if (ctx->anim_start_time > 0 && now - ctx->anim_start_time < (uint64_t)fade_out_duration_ns) {
-			float progress = (float)(now - ctx->anim_start_time) / fade_out_duration_ns;
-			// Smooth quadratic deceleration towards 0
-			float alpha = 1.0f - progress;
-			alpha = alpha * alpha;
-			target_opacity = (int)(alpha * 100.0f);
-		} else {
-			target_opacity = 0;
+		if (ctx->anim_start_time > 0 && now - ctx->anim_start_time >= (uint64_t)fade_out_duration_ns) {
 			ctx->anim_state = SubtitleAnimState::ANIM_IDLE;
 			ctx->displayed_text.clear();
 			ctx->cached_text.clear();
@@ -1031,58 +1009,16 @@ static void my_font_video_tick(void *data, float seconds)
 			ctx->current_bg_width = 0.0f;
 			ctx->current_bg_height = 0.0f;
 
-			// Clear text in text_font cleanly and reset opacity for both
+			// Clear text in text_font cleanly ONCE when fade out completes
 			obs_data_t *clear_settings = obs_data_create();
 			obs_data_set_string(clear_settings, "text", "");
-			obs_data_set_int(clear_settings, "opacity", 0);
 			obs_source_update(ctx->text_font, clear_settings);
 			obs_data_release(clear_settings);
 
 			obs_data_t *clear_lang_settings = obs_data_create();
-			obs_data_set_int(clear_lang_settings, "opacity", 0);
+			obs_data_set_string(clear_lang_settings, "text", "");
 			obs_source_update(ctx->lang_font, clear_lang_settings);
 			obs_data_release(clear_lang_settings);
-		}
-	} else if (ctx->anim_state == SubtitleAnimState::ANIM_VISIBLE) {
-		target_opacity = 100;
-	} else if (ctx->anim_state == SubtitleAnimState::ANIM_IDLE) {
-		target_opacity = 0;
-	}
-
-	if (target_opacity != ctx->last_rendered_opacity) {
-		ctx->last_rendered_opacity = target_opacity;
-
-		obs_data_t *text_settings = obs_data_create();
-		int new_outline_op = (int)(((float)target_opacity / 100.0f) * (float)ctx->cached_outline_opacity);
-		
-		obs_data_set_int(text_settings, "opacity", target_opacity);
-		obs_data_set_int(text_settings, "outline_opacity", new_outline_op);
-		obs_source_update(ctx->text_font, text_settings);
-		obs_data_release(text_settings);
-
-		// Badge remains full opacity
-		int badge_outline_op = (int)(((float)target_opacity / 100.0f) * 100.0f);
-		obs_data_t *lang_settings = obs_data_create();
-		obs_data_set_int(lang_settings, "opacity", target_opacity);
-		obs_data_set_int(lang_settings, "outline_opacity", badge_outline_op);
-		obs_source_update(ctx->lang_font, lang_settings);
-		obs_data_release(lang_settings);
-
-		// Also modulate the background rectangle alpha!
-		if (ctx->cached_bg_color != -1) {
-			uint32_t bg_a = (uint32_t)((ctx->cached_bg_color >> 24) & 0xFF);
-			uint32_t mod_a = (uint32_t)(bg_a * ((float)target_opacity / 100.0f));
-			long long current_bg = (ctx->cached_bg_color & 0x00FFFFFF) | ((long long)mod_a << 24);
-
-			if (current_bg != ctx->last_rendered_bg_color) {
-				obs_data_t *bg_settings = obs_data_create();
-				obs_data_set_int(bg_settings, "color", current_bg);
-				obs_data_set_int(bg_settings, "width", 1);
-				obs_data_set_int(bg_settings, "height", 1);
-				obs_source_update(ctx->color_font, bg_settings);
-				obs_data_release(bg_settings);
-				ctx->last_rendered_bg_color = current_bg;
-			}
 		}
 	}
 }
@@ -1094,10 +1030,10 @@ extern "C" struct obs_source_info get_my_font_info()
 	info.id = "fuente_subtitulos_ia";
 	info.type = OBS_SOURCE_TYPE_INPUT;
 	info.output_flags = OBS_SOURCE_VIDEO;
-	info.icon_type = OBS_ICON_TYPE_BROWSER;
+	info.icon_type = OBS_ICON_TYPE_TEXT;
 
 	info.get_name = [](void *) {
-		return "Subtítulos";
+		return obs_module_text("Captions");
 	};
 
 	info.create = my_font_create;

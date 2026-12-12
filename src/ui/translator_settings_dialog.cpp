@@ -1,410 +1,585 @@
 #include "translator_settings_dialog.h"
-#include "vector_icons.h"
-#include "whisper_model_manager.h"
-#include "../ai_audio_filter.h"
-#include <obs.hpp>
-#include <QMessageBox>
-#include <QFileDialog>
+#include "m3_theme.h"
+#include "translator_controls.h"
+#include "vocalis_device_auth.h"
+#include "vocalis_account_panel.h"
+#include "../vocalis_endpoints.h"
 
-TranslatorSettingsDialog::TranslatorSettingsDialog(QWidget *parent)
-    : QDialog(parent)
+#include <QCheckBox>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QGridLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSizePolicy>
+#include <QSpinBox>
+#include <QTabWidget>
+
+using namespace TranslatorControls;
+
+TranslatorSettingsDialog::TranslatorSettingsDialog(obs_source_t *source, VocalisDeviceAuth &auth,
+                                                   QWidget *parent)
+    : QDialog(parent), m_source(OBSGetWeakRef(source)),
+      m_sourceId(source ? obs_source_get_uuid(source) : ""), m_auth(auth)
 {
-    setWindowTitle("Configuración del Traductor");
-    resize(520, 440);
+    setObjectName("vocalisSettings");
+    setWindowTitle("Vocalis Captions Settings");
+    setStyleSheet(M3Theme::getDialogStylesheet());
+    resize(660, 620);
     setupUi();
-    loadCurrentSettings();
+    loadSettings();
+    updateAccount();
+    updateModels();
+
+    if (source && m_engine->currentData().toString() == "custom")
+        m_tabs->setCurrentWidget(m_serverPage);
+}
+
+static QSpinBox *integerField(QWidget *parent, int minimum, int maximum, int step = 1)
+{
+    auto *field = new SpinBox<QSpinBox>(parent);
+    field->setRange(minimum, maximum);
+    field->setSingleStep(step);
+    return field;
 }
 
 void TranslatorSettingsDialog::setupUi()
 {
-    QVBoxLayout *mainLayout = new QVBoxLayout(this);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(16, 16, 16, 16);
+    layout->setSpacing(12);
+    m_tabs = new QTabWidget(this);
+    layout->addWidget(m_tabs, 1);
 
-    m_tabWidget = new QTabWidget(this);
+    auto addPage = [this](const QString &title) {
+        auto *page = new QWidget(m_tabs);
+        m_tabs->addTab(page, title);
+        auto *form = new QFormLayout(page);
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->setContentsMargins(16, 16, 16, 16);
+        form->setVerticalSpacing(10);
+        return form;
+    };
 
-    // ── Tab 1: Servidor Remoto (WebSocket) ──────────────────────────────────
-    QWidget *tabRemote = new QWidget();
-    QVBoxLayout *remoteLayout = new QVBoxLayout(tabRemote);
+    m_engine = new ComboBox(this);
+    m_engine->setObjectName("engine");
+    auto *engineRow = new QFormLayout();
+    engineRow->setContentsMargins(4, 0, 4, 0);
+    engineRow->addRow("Engine", m_engine);
+    populateEngines(*m_engine);
+    layout->insertLayout(0, engineRow);
 
-    m_chkUseRemote = new QCheckBox("Usar Servidor Remoto de Transcripción (WebSocket)", this);
-    connect(m_chkUseRemote, &QCheckBox::toggled, this, &TranslatorSettingsDialog::onRemoteModeToggled);
-    remoteLayout->addWidget(m_chkUseRemote);
+    auto *account = addPage("Account");
+    m_accountPage = account->parentWidget();
+    account->addRow(new VocalisAccountPanel(m_auth, this));
+    m_vocalisAutoConnect = new CheckBox("Auto-connect on startup", this);
+    m_vocalisAutoConnect->setObjectName("vocalisAutoConnect");
+    account->addRow(m_vocalisAutoConnect);
 
-    QGroupBox *grpRemoteConfig = new QGroupBox("Ajustes de Conexión", this);
-    QFormLayout *formRemote = new QFormLayout(grpRemoteConfig);
+    m_accountTwitch = new QLabel(this);
+    m_accountTwitch->setTextFormat(Qt::PlainText);
+    m_accountTwitch->setWordWrap(true);
+    m_linkTwitch = new QPushButton("Link Twitch", this);
+    auto *linkedAccount = new QHBoxLayout();
+    linkedAccount->addWidget(m_accountTwitch, 1);
+    linkedAccount->addWidget(m_linkTwitch);
+    account->addRow(linkedAccount);
+    connect(m_linkTwitch, &QPushButton::clicked, this, [this] {
+        if (!openWebPage(VocalisEndpoints::getDashboardWebUrl("accounts")))
+            m_accountTwitch->setText("Could not open Twitch accounts");
+    });
+    connect(&m_auth, &VocalisDeviceAuth::pairingStatusChanged, this,
+            &TranslatorSettingsDialog::updateTwitchState);
+    connect(&m_auth, &VocalisDeviceAuth::pairingCodeReady, this,
+            &TranslatorSettingsDialog::updateTwitchState);
+    connect(&m_auth, &VocalisDeviceAuth::pairingFailed, this,
+            &TranslatorSettingsDialog::updateTwitchState);
+    connect(&m_auth, &VocalisDeviceAuth::pairingSuccess, this, &TranslatorSettingsDialog::updateAccount);
+    connect(&m_auth, &VocalisDeviceAuth::profileRefreshed, this, &TranslatorSettingsDialog::updateAccount);
+    connect(&m_auth, &VocalisDeviceAuth::loggedOut, this, &TranslatorSettingsDialog::updateAccount);
 
-    m_txtWsUrl = new QLineEdit(this);
-    m_txtWsUrl->setPlaceholderText("ws://127.0.0.1:8765/ws");
-    formRemote->addRow("URL del Servidor:", m_txtWsUrl);
+    auto *local = addPage("Local");
+    m_model = new ComboBox(this);
+    m_model->setObjectName("whisperModel");
+    local->addRow("Model", m_model);
+    m_customModel = new CheckBox("Use custom model", this);
+    local->addRow(m_customModel);
+    m_modelPath = new QLineEdit(this);
+    m_modelPath->setAccessibleName("Custom model file");
+    m_browse = new QPushButton("Browse", this);
+    auto *pathRow = new QHBoxLayout();
+    pathRow->addWidget(m_modelPath, 1);
+    pathRow->addWidget(m_browse);
+    local->addRow(pathRow);
 
-    m_txtWsToken = new QLineEdit(this);
-    m_txtWsToken->setEchoMode(QLineEdit::Password);
-    m_txtWsToken->setPlaceholderText("Opcional");
-    QAction *actionToggleToken = m_txtWsToken->addAction(VectorIcons::iconEye(QColor("#a0a0a0"), 16), QLineEdit::TrailingPosition);
-    actionToggleToken->setToolTip("Mostrar / Ocultar token");
-    connect(actionToggleToken, &QAction::triggered, this, [this, actionToggleToken]() {
-        if (m_txtWsToken->echoMode() == QLineEdit::Password) {
-            m_txtWsToken->setEchoMode(QLineEdit::Normal);
-            actionToggleToken->setIcon(VectorIcons::iconEyeOff(QColor("#ffffff"), 16));
-        } else {
-            m_txtWsToken->setEchoMode(QLineEdit::Password);
-            actionToggleToken->setIcon(VectorIcons::iconEye(QColor("#a0a0a0"), 16));
+    m_compute = new ComboBox(this);
+    m_compute->setObjectName("compute");
+    m_compute->addItem("Auto", "auto");
+    m_compute->addItem("CPU", "cpu");
+    local->addRow("Compute", m_compute);
+    m_threads = integerField(this, 1, 16);
+    local->addRow("CPU threads", m_threads);
+    m_downloadText = new QLabel(this);
+    m_cancelDownload = new QPushButton("Cancel download", this);
+    auto *downloadRow = new QHBoxLayout();
+    downloadRow->addWidget(m_downloadText, 1);
+    downloadRow->addWidget(m_cancelDownload);
+    local->addRow(downloadRow);
+
+    auto *server = addPage("Custom Server");
+    m_serverPage = server->parentWidget();
+    m_useServer = new CheckBox("Use Custom Server", this);
+    m_useServer->setObjectName("useCustomServer");
+    server->addRow(m_useServer);
+    m_autoConnect = new CheckBox("Auto-connect on startup", this);
+    m_autoConnect->setObjectName("autoConnect");
+    server->addRow(m_autoConnect);
+    m_serverUrl = new QLineEdit(this);
+    m_serverUrl->setObjectName("serverUrl");
+    m_serverUrl->setPlaceholderText("wss://");
+    m_serverToken = new QLineEdit(this);
+    m_serverToken->setObjectName("serverToken");
+    configureTokenField(*m_serverToken);
+    server->addRow("Server URL", m_serverUrl);
+    server->addRow("Access token", m_serverToken);
+
+    m_sampling = new ComboBox(this);
+    m_sampling->setObjectName("captionSampling");
+    m_sampling->addItem("Real-time · 500 ms", "realtime");
+    m_sampling->addItem("Balanced · 1300 ms", "balanced");
+    m_sampling->addItem("High accuracy · 1800 ms", "precision");
+    m_sampling->addItem("Custom", "custom");
+    server->addRow("Caption updates", m_sampling);
+    m_sampleInterval = integerField(this, 500, 5000, 50);
+    m_sampleInterval->setSuffix(" ms");
+    server->addRow("Update interval", m_sampleInterval);
+
+    auto *languagePage = addPage("Languages");
+    m_captionSource = new ComboBox(this);
+    languagePage->addRow("Caption source", m_captionSource);
+    m_spoken = new ComboBox(this);
+    m_spoken->setObjectName("spokenLanguage");
+    populateSpokenLanguages(*m_spoken);
+    languagePage->addRow("Spoken language", m_spoken);
+    m_output = new ComboBox(this);
+    m_output->setObjectName("captionLanguage");
+    languagePage->addRow("Caption language", m_output);
+
+    auto *twitch = addPage("Twitch");
+    m_twitchPage = twitch->parentWidget();
+    m_twitchPage->setObjectName("twitchPage");
+    m_tabs->setTabIcon(m_tabs->indexOf(m_twitchPage), VectorIcons::iconTwitch(QColor(M3Theme::ColorTwitchLight), 16));
+
+    m_twitchState = new QLabel(this);
+    m_twitchState->setObjectName("twitchStatus");
+    m_twitchState->setTextFormat(Qt::PlainText);
+    m_twitchState->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    twitch->addRow("Status", m_twitchState);
+
+    m_twitchHint = new QLabel(this);
+    m_twitchHint->setObjectName("twitchHint");
+    m_twitchHint->setWordWrap(true);
+    twitch->addRow(m_twitchHint);
+
+    m_twitchSignIn = new QPushButton("Sign in to Vocalis", this);
+    m_twitchSignIn->setObjectName("primary");
+    m_twitchSignIn->setMinimumHeight(36);
+    m_twitchSignIn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_twitchSignIn->setIcon(VectorIcons::iconVocalis(QColor(M3Theme::ColorOnPrimary), 18));
+    twitch->addRow(m_twitchSignIn);
+
+    m_twitchLink = new QPushButton("Link Twitch", this);
+    m_twitchLink->setObjectName("twitchPrimary");
+    m_twitchLink->setMinimumHeight(34);
+    m_twitchLink->setIcon(VectorIcons::iconTwitch(QColor(Qt::white), 16));
+    twitch->addRow(m_twitchLink);
+
+    m_broadcast = new CheckBox("Broadcast", this);
+    m_broadcast->setObjectName("twitchBroadcast");
+    twitch->addRow(m_broadcast);
+
+    m_twitchLanguages = new QWidget(this);
+    auto *languageGrid = new QGridLayout(m_twitchLanguages);
+    languageGrid->setContentsMargins(0, 0, 0, 0);
+    int index = 0;
+    for (const auto &language : languages) {
+        auto *check = new CheckBox(language.name, m_twitchLanguages);
+        check->setProperty("language", QString::fromLatin1(language.code));
+        languageGrid->addWidget(check, index / 3, index % 3);
+        ++index;
+        m_languages.append(check);
+        connect(check, &QCheckBox::toggled, this, [this] {
+            if (!m_loading)
+                updateTwitchLanguages(false);
+        });
+    }
+    twitch->addRow("Twitch languages", m_twitchLanguages);
+    m_twitchQuota = new QLabel(this);
+    m_twitchQuota->setObjectName("secondary");
+    m_twitchQuota->setWordWrap(true);
+    twitch->addRow(m_twitchQuota);
+
+    auto *speech = addPage("Display and VAD");
+    m_autoClear = new CheckBox("Auto-clear after silence", this);
+    m_autoClear->setObjectName("autoClear");
+    m_clearSeconds = integerField(this, 1, 30);
+    m_clearSeconds->setSuffix(" s");
+    m_clearSeconds->setAccessibleName("Auto-clear delay");
+    auto *clearControls = new QHBoxLayout();
+    clearControls->addWidget(m_autoClear);
+    clearControls->addWidget(m_clearSeconds);
+    clearControls->addStretch();
+    speech->addRow(clearControls);
+
+    m_voiceSensitivity = new SpinBox<QDoubleSpinBox>(this);
+    m_voiceSensitivity->setRange(0.10, 0.90);
+    m_voiceSensitivity->setSingleStep(0.05);
+    speech->addRow("Voice sensitivity", m_voiceSensitivity);
+    m_silenceThreshold = new SpinBox<QDoubleSpinBox>(this);
+    m_silenceThreshold->setRange(0.001, 0.020);
+    m_silenceThreshold->setDecimals(3);
+    m_silenceThreshold->setSingleStep(0.001);
+    speech->addRow("Silence threshold", m_silenceThreshold);
+    m_minSpeech = integerField(this, 50, 2000, 50);
+    m_minSpeech->setSuffix(" ms");
+    speech->addRow("Minimum speech", m_minSpeech);
+    m_hangover = integerField(this, 100, 3000, 50);
+    m_hangover->setSuffix(" ms");
+    speech->addRow("Speech end delay", m_hangover);
+
+    m_error = new QLabel(this);
+    m_error->setObjectName("error");
+    m_error->hide();
+    layout->addWidget(m_error);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
+    m_save = buttons->button(QDialogButtonBox::Save);
+    m_save->setText("Save");
+    m_save->setObjectName("primary");
+    buttons->button(QDialogButtonBox::Cancel)->setText("Cancel");
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, this, &TranslatorSettingsDialog::saveSettings);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+
+    connect(m_engine, &QComboBox::activated, this, [this] {
+        updateFields();
+        if (m_engine->currentData().toString() == "vocalis")
+            updateTwitchLanguages(true);
+    });
+    connect(m_useServer, &QCheckBox::toggled, this, [this](bool useServer) {
+        if (!m_loading) {
+            selectValue(*m_engine, useServer ? QString("custom") : m_otherEngine);
+            updateFields();
         }
     });
-    formRemote->addRow("Token / Clave de Acceso:", m_txtWsToken);
+    connect(m_autoConnect, &QCheckBox::toggled, m_vocalisAutoConnect, &QCheckBox::setChecked);
+    connect(m_vocalisAutoConnect, &QCheckBox::toggled, m_autoConnect, &QCheckBox::setChecked);
+    connect(m_spoken, &QComboBox::activated, this, [this] { updateTwitchLanguages(true); });
+    connect(m_output, &QComboBox::activated, this, [this] {
+        m_outputLanguage = m_output->currentData().toString();
+        updateTwitchLanguages(true);
+    });
+    connect(m_customModel, &QCheckBox::toggled, this, [this] {
+        if (!m_loading)
+            updateFields();
+    });
+    connect(m_model, &QComboBox::activated, this, [this] {
+        if (!m_loading)
+            updateFields(); // refresh whether English caption is offered
+    });
+    connect(m_autoClear, &QCheckBox::toggled, m_clearSeconds, &QWidget::setVisible);
+    connect(m_browse, &QPushButton::clicked, this, [this] {
+        const auto path = QFileDialog::getOpenFileName(this, "Select model", m_modelPath->text(),
+                                                      "Whisper models (*.bin *.gguf)");
+        if (!path.isEmpty()) {
+            m_modelPath->setText(path);
+            if (!m_loading)
+                updateFields();
+        }
+    });
+    connect(m_broadcast, &QCheckBox::toggled, this, [this] {
+        if (!m_loading)
+            updateFields();
+    });
+    connect(m_twitchSignIn, &QPushButton::clicked, this, [this] {
+        m_auth.startPairing();
+        m_tabs->setCurrentWidget(m_accountPage);
+        updateTwitchState();
+    });
+    connect(m_twitchLink, &QPushButton::clicked, this, [this] {
+        if (!openWebPage(VocalisEndpoints::getDashboardWebUrl("accounts")))
+            m_twitchState->setText("Could not open Twitch accounts");
+    });
+    connect(m_sampling, &QComboBox::activated, this, [this] { updateFields(); });
 
-    m_cmbPartialMode = new QComboBox(this);
-    m_cmbPartialMode->addItem("Tiempo Real (500 ms - Fluidez continua)", "realtime");
-    m_cmbPartialMode->addItem("Balanceado (1300 ms - Recomendado)", "balanced");
-    m_cmbPartialMode->addItem("Alta Precisión (1800 ms - Frases completas)", "precision");
-    m_cmbPartialMode->addItem("Personalizado (Elegir milisegundos - Mín 500 ms)", "custom");
-    connect(m_cmbPartialMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &TranslatorSettingsDialog::onPartialModeChanged);
-    formRemote->addRow("Muestreo de Texto:", m_cmbPartialMode);
+    auto &manager = WhisperModelManager::instance();
+    connect(&manager, &WhisperModelManager::modelsChanged, this, &TranslatorSettingsDialog::updateModels);
+    connect(&manager, &WhisperModelManager::downloadChanged, this, [this, &manager] {
+        const auto &download = manager.download();
+        m_downloadText->setText(download.statusText());
+        m_downloadText->setVisible(!download.fileName.isEmpty());
+        m_cancelDownload->setVisible(!download.fileName.isEmpty());
+        m_cancelDownload->setEnabled(!manager.cancelRequested());
+    });
+    connect(m_cancelDownload, &QPushButton::clicked, this, [this, &manager] {
+        manager.cancelDownload();
+        m_cancelDownload->setEnabled(false);
+    });
+}
 
-    QLabel *lblSamplingWarning = new QLabel("⚠️ Advertencia: No se recomienda modificar el intervalo de muestreo del texto (por defecto es 1300 ms).", this);
-    lblSamplingWarning->setWordWrap(true);
-    lblSamplingWarning->setStyleSheet("color: #e67e22; font-size: 8pt; font-style: italic; margin-top: 2px;");
-    formRemote->addRow("", lblSamplingWarning);
+void TranslatorSettingsDialog::loadSettings()
+{
+    OBSSource source = OBSGetStrongRef(m_source);
+    const bool hasSource = bool(source);
+    m_save->setEnabled(hasSource);
+    m_engine->setEnabled(hasSource);
+    for (int i = 0; i < m_tabs->count(); ++i)
+        m_tabs->setTabEnabled(i, hasSource || m_tabs->widget(i) == m_accountPage);
+    if (!source)
+        return;
 
-    m_widgetCustomInterval = new QWidget(this);
-    QHBoxLayout *customIntervalLayout = new QHBoxLayout(m_widgetCustomInterval);
-    customIntervalLayout->setContentsMargins(0, 0, 0, 0);
-    customIntervalLayout->setSpacing(6);
-    m_spnCustomInterval = new QSpinBox(m_widgetCustomInterval);
-    m_spnCustomInterval->setRange(500, 5000);
-    m_spnCustomInterval->setSingleStep(50);
-    m_spnCustomInterval->setValue(1000);
-    m_spnCustomInterval->setSuffix(" ms");
-    m_spnCustomInterval->setToolTip("Mínimo permitido: 500 ms (protección contra sobrecarga de CPU)");
-    customIntervalLayout->addWidget(m_spnCustomInterval);
+    m_loading = true;
+    OBSDataAutoRelease settings = obs_source_get_settings(source);
+    auto string = [&settings](const char *key) { return QString::fromUtf8(obs_data_get_string(settings, key)); };
 
-    QLabel *lblMinInfo = new QLabel("(Mínimo: 500 ms — Máximo: 5000 ms)", m_widgetCustomInterval);
-    lblMinInfo->setStyleSheet("color: #8c92a4; font-size: 8pt; font-style: italic;");
-    customIntervalLayout->addWidget(lblMinInfo);
-    customIntervalLayout->addStretch();
+    selectValue(*m_engine, translator_engine_key(get_translator_engine(settings)));
+    populateCaptionSources(*m_captionSource, string("target_source_name"));
+    selectValue(*m_spoken, string("lang_in"));
+    m_outputLanguage = string("lang_out");
+    m_autoConnect->setChecked(obs_data_get_bool(settings, "auto_connect"));
+    const auto seconds = obs_data_get_int(settings, "auto_clear_seconds");
+    m_autoClear->setChecked(seconds > 0);
+    m_clearSeconds->setValue(seconds > 0 ? int(seconds) : 5);
 
-    m_widgetCustomInterval->setVisible(false);
-    formRemote->addRow("Intervalo Exacto:", m_widgetCustomInterval);
+    populateModels(*m_model, string("model_settings"));
+    m_customModel->setChecked(obs_data_get_bool(settings, "use_custom_model"));
+    m_modelPath->setText(string("custom_model_path"));
+    selectValue(*m_compute, string("local_compute"));
+    m_threads->setValue(int(obs_data_get_int(settings, "whisper_threads")));
 
-    remoteLayout->addWidget(grpRemoteConfig);
-    remoteLayout->addStretch();
-    m_tabWidget->addTab(tabRemote, "Servidor Remoto");
+    m_serverUrl->setText(string("ws_url"));
+    m_serverToken->setText(string("ws_token"));
+    m_broadcast->setChecked(obs_data_get_bool(settings, "twitch_enabled"));
 
-    // ── Tab 2: Motor Local (Whisper) ────────────────────────────────────────
-    QWidget *tabWhisper = new QWidget();
-    QVBoxLayout *whisperLayout = new QVBoxLayout(tabWhisper);
-
-    QGroupBox *grpModel = new QGroupBox("Modelo de Inteligencia Artificial", this);
-    QVBoxLayout *modelLayout = new QVBoxLayout(grpModel);
-
-    m_cmbModel = new QComboBox(this);
-    const auto &models = WhisperModelManager::instance().getModels();
-    for (const auto &m : models) {
-        QIcon icon = m.isDownloaded ? VectorIcons::iconCheck(QColor("#4CAF50"), 16)
-                                    : VectorIcons::iconDownload(QColor("#5B9BD5"), 16);
-        QString statusText = m.isDownloaded ? QString("%1 (%2)  —  Listo").arg(m.name, m.sizeStr)
-                                            : QString("%1 (%2)  —  Descargar").arg(m.name, m.sizeStr);
-        m_cmbModel->addItem(icon, statusText, m.fileName);
+    auto languages = string("twitch_target_langs");
+    if (get_translator_engine(settings) == TranslatorEngine::Vocalis) {
+        const auto limited = limit_twitch_languages(languages.toStdString(), string("lang_in").toStdString(),
+                                                   m_outputLanguage.toStdString());
+        languages = QString::fromStdString(limited);
     }
-    modelLayout->addWidget(m_cmbModel);
+    const auto selected = languages.split(',', Qt::SkipEmptyParts);
+    for (auto *check : m_languages)
+        check->setChecked(selected.contains(check->property("language").toString(), Qt::CaseInsensitive));
 
-    m_chkUseCustomModel = new QCheckBox("Usar modelo personalizado (.bin)", this);
-    connect(m_chkUseCustomModel, &QCheckBox::toggled, this, &TranslatorSettingsDialog::onCustomModelToggled);
-    modelLayout->addWidget(m_chkUseCustomModel);
+    selectValue(*m_sampling, string("partial_mode"));
+    m_sampleInterval->setValue(int(obs_data_get_int(settings, "custom_partial_interval_ms")));
+    m_voiceSensitivity->setValue(obs_data_get_double(settings, "vad_threshold"));
+    m_silenceThreshold->setValue(obs_data_get_double(settings, "vad_rms"));
+    m_minSpeech->setValue(int(obs_data_get_int(settings, "vad_min_speech")));
+    m_hangover->setValue(int(obs_data_get_int(settings, "vad_hangover")));
+    m_loading = false;
 
-    m_widgetCustomModel = new QWidget(this);
-    QHBoxLayout *customModelLayout = new QHBoxLayout(m_widgetCustomModel);
-    customModelLayout->setContentsMargins(0, 0, 0, 0);
-    customModelLayout->setSpacing(4);
-
-    m_txtCustomModelPath = new QLineEdit(m_widgetCustomModel);
-    m_txtCustomModelPath->setPlaceholderText("Ruta del archivo de modelo GGML...");
-    customModelLayout->addWidget(m_txtCustomModelPath);
-
-    m_btnBrowseModel = new QPushButton(m_widgetCustomModel);
-    m_btnBrowseModel->setIcon(VectorIcons::iconFolder(QColor("#cccccc"), 16));
-    m_btnBrowseModel->setToolTip("Examinar archivo de modelo");
-    m_btnBrowseModel->setFixedWidth(32);
-    connect(m_btnBrowseModel, &QPushButton::clicked, this, &TranslatorSettingsDialog::onBrowseCustomModel);
-    customModelLayout->addWidget(m_btnBrowseModel);
-
-    modelLayout->addWidget(m_widgetCustomModel);
-    whisperLayout->addWidget(grpModel);
-
-    QGroupBox *grpHardware = new QGroupBox("Rendimiento y Hardware", this);
-    QFormLayout *formHardware = new QFormLayout(grpHardware);
-
-    m_chkUseGpu = new QCheckBox("Aceleración por Tarjeta Gráfica (GPU / Vulkan)", this);
-    formHardware->addRow("GPU:", m_chkUseGpu);
-
-    m_spnThreads = new QSpinBox(this);
-    m_spnThreads->setRange(1, 16);
-    m_spnThreads->setValue(4);
-    formHardware->addRow("Hilos de CPU:", m_spnThreads);
-
-    whisperLayout->addWidget(grpHardware);
-    whisperLayout->addStretch();
-    m_tabWidget->addTab(tabWhisper, "Motor Local (Whisper)");
-
-    // ── Tab 3: Idiomas ──────────────────────────────────────────────────────
-    QWidget *tabLanguages = new QWidget();
-    QFormLayout *formLang = new QFormLayout(tabLanguages);
-
-    m_cmbLangIn = new QComboBox(this);
-    m_cmbLangIn->addItem("Detección Automática", "auto");
-    m_cmbLangIn->addItem("Español", "es");
-    m_cmbLangIn->addItem("Inglés", "en");
-    m_cmbLangIn->addItem("Francés", "fr");
-    m_cmbLangIn->addItem("Alemán", "de");
-    m_cmbLangIn->addItem("Italiano", "it");
-    m_cmbLangIn->addItem("Portugués", "pt");
-    m_cmbLangIn->addItem("Polaco", "pl");
-    m_cmbLangIn->addItem("Japonés", "ja");
-    m_cmbLangIn->addItem("Chino", "zh");
-    formLang->addRow("Idioma de Entrada (Habla):", m_cmbLangIn);
-
-    m_cmbLangOut = new QComboBox(this);
-    m_cmbLangOut->addItem("Original (Mismo que se habla)", "original");
-    m_cmbLangOut->addItem("Inglés", "en");
-    m_cmbLangOut->addItem("Español", "es");
-    m_cmbLangOut->addItem("Francés", "fr");
-    m_cmbLangOut->addItem("Alemán", "de");
-    m_cmbLangOut->addItem("Italiano", "it");
-    m_cmbLangOut->addItem("Portugués", "pt");
-    m_cmbLangOut->addItem("Polaco", "pl");
-    m_cmbLangOut->addItem("Japonés", "ja");
-    m_cmbLangOut->addItem("Chino", "zh");
-    formLang->addRow("Idioma de Salida (Traducción):", m_cmbLangOut);
-
-    QLabel *lblLangNote = new QLabel("Nota: El motor local (Whisper) traduce directamente hacia el Inglés. El servidor remoto soporta cualquier combinación entre idiomas.", this);
-    lblLangNote->setWordWrap(true);
-    lblLangNote->setStyleSheet("color: #7f8c8d; font-size: 8.5pt; margin-top: 10px;");
-    formLang->addRow(lblLangNote);
-
-    m_tabWidget->addTab(tabLanguages, "Idiomas");
-
-    // ── Tab 4: Detección de Voz y Visualización ────────────────────────────
-    QWidget *tabVad = new QWidget();
-    QVBoxLayout *vadLayout = new QVBoxLayout(tabVad);
-
-    QGroupBox *grpDisplay = new QGroupBox("Visualización y Permanencia en Pantalla", this);
-    QVBoxLayout *displayLayout = new QVBoxLayout(grpDisplay);
-
-    m_chkAutoClear = new QCheckBox("Ocultar subtítulos automáticamente tras un periodo de silencio", this);
-    connect(m_chkAutoClear, &QCheckBox::toggled, this, &TranslatorSettingsDialog::onAutoClearToggled);
-    displayLayout->addWidget(m_chkAutoClear);
-
-    m_widgetAutoClearTime = new QWidget(this);
-    QHBoxLayout *autoClearTimeLayout = new QHBoxLayout(m_widgetAutoClearTime);
-    autoClearTimeLayout->setContentsMargins(18, 0, 0, 0);
-    autoClearTimeLayout->setSpacing(6);
-
-    QLabel *lblAutoClearSecs = new QLabel("Tiempo de espera antes de ocultar:", m_widgetAutoClearTime);
-    autoClearTimeLayout->addWidget(lblAutoClearSecs);
-
-    m_spnAutoClearSeconds = new QSpinBox(m_widgetAutoClearTime);
-    m_spnAutoClearSeconds->setRange(1, 60);
-    m_spnAutoClearSeconds->setValue(5);
-    m_spnAutoClearSeconds->setSuffix(" seg");
-    autoClearTimeLayout->addWidget(m_spnAutoClearSeconds);
-    autoClearTimeLayout->addStretch();
-    displayLayout->addWidget(m_widgetAutoClearTime);
-
-    m_lblAutoClearHelp = new QLabel("Nota: Si desmarca esta opción (o se establece en 0), los subtítulos permanecerán siempre visibles en pantalla hasta que se detecte una nueva frase o se pulse 'Limpiar'.", this);
-    m_lblAutoClearHelp->setWordWrap(true);
-    m_lblAutoClearHelp->setStyleSheet("color: #7f8c8d; font-size: 8.5pt; margin-top: 4px;");
-    displayLayout->addWidget(m_lblAutoClearHelp);
-
-    vadLayout->addWidget(grpDisplay);
-
-    QGroupBox *grpVad = new QGroupBox("Parámetros de Detección de Voz (VAD)", this);
-    QFormLayout *formVad = new QFormLayout(grpVad);
-
-    m_spnVadThreshold = new QDoubleSpinBox(this);
-    m_spnVadThreshold->setRange(0.001, 1.0);
-    m_spnVadThreshold->setSingleStep(0.005);
-    m_spnVadThreshold->setDecimals(3);
-    m_spnVadThreshold->setValue(0.020);
-    formVad->addRow("Umbral de Silencio (RMS):", m_spnVadThreshold);
-
-    m_spnMinSpeechMs = new QSpinBox(this);
-    m_spnMinSpeechMs->setRange(50, 2000);
-    m_spnMinSpeechMs->setSingleStep(50);
-    m_spnMinSpeechMs->setValue(250);
-    m_spnMinSpeechMs->setSuffix(" ms");
-    formVad->addRow("Duración mínima de voz:", m_spnMinSpeechMs);
-
-    m_spnHangoverMs = new QSpinBox(this);
-    m_spnHangoverMs->setRange(100, 3000);
-    m_spnHangoverMs->setSingleStep(50);
-    m_spnHangoverMs->setValue(400);
-    m_spnHangoverMs->setSuffix(" ms");
-    formVad->addRow("Margen de silencio tras hablar:", m_spnHangoverMs);
-
-    vadLayout->addWidget(grpVad);
-    vadLayout->addStretch();
-
-    m_tabWidget->addTab(tabVad, "VAD y Pantalla");
-
-    mainLayout->addWidget(m_tabWidget);
-
-    // ── Bottom Action Buttons ───────────────────────────────────────────────
-    QHBoxLayout *btnLayout = new QHBoxLayout();
-    btnLayout->addStretch();
-
-    m_btnCancel = new QPushButton("Cancelar", this);
-    connect(m_btnCancel, &QPushButton::clicked, this, &QDialog::reject);
-    btnLayout->addWidget(m_btnCancel);
-
-    m_btnSave = new QPushButton("Guardar y Aplicar", this);
-    m_btnSave->setDefault(true);
-    m_btnSave->setStyleSheet("font-weight: bold; padding: 6px 16px;");
-    connect(m_btnSave, &QPushButton::clicked, this, &TranslatorSettingsDialog::onSaveClicked);
-    btnLayout->addWidget(m_btnSave);
-
-    mainLayout->addLayout(btnLayout);
+    updateFields();
+    m_initialValues = values();
 }
 
-void TranslatorSettingsDialog::onCustomModelToggled(bool checked)
+void TranslatorSettingsDialog::updateAccount()
 {
-    m_widgetCustomModel->setVisible(checked);
-    m_cmbModel->setEnabled(!checked);
+    VocalisSession session;
+    const bool signedIn = VocalisSessionManager::load(session) && !session.streamerKey.isEmpty();
+    const bool linked = signedIn && session.twitchConnected && !session.twitchChannelId.isEmpty();
+    const auto channel = session.twitchUsername.isEmpty() ? session.twitchChannelId : '@' + session.twitchUsername;
+    const QString status = linked ? QString("Twitch: %1").arg(channel) : QString("Twitch not linked");
+    m_accountTwitch->setText(status);
+    m_accountTwitch->setVisible(signedIn);
+    m_linkTwitch->setVisible(signedIn);
+    m_linkTwitch->setText(linked ? "Manage Twitch" : "Link Twitch");
+    updateFields();
 }
 
-void TranslatorSettingsDialog::onBrowseCustomModel()
+void TranslatorSettingsDialog::updateModels()
 {
-    QString filePath = QFileDialog::getOpenFileName(
-        this,
-        "Seleccionar Modelo Whisper",
-        m_txtCustomModelPath->text(),
-        "Modelos GGML (*.bin *.gguf);;Todos los archivos (*.*)");
-
-    if (!filePath.isEmpty()) {
-        m_txtCustomModelPath->setText(filePath);
-    }
+    populateModels(*m_model, m_model->currentData().toString());
+    const auto &download = WhisperModelManager::instance().download();
+    m_downloadText->setText(download.statusText());
+    m_downloadText->setVisible(!download.fileName.isEmpty());
+    m_cancelDownload->setVisible(!download.fileName.isEmpty());
+    m_cancelDownload->setEnabled(!WhisperModelManager::instance().cancelRequested());
 }
 
-void TranslatorSettingsDialog::onRemoteModeToggled(bool checked)
+void TranslatorSettingsDialog::updateFields()
 {
-    m_tabWidget->setTabEnabled(0, true);
-    m_tabWidget->setTabEnabled(1, true);
+    const auto engine = m_engine->currentData().toString();
+    const bool local = engine == "local";
+    const bool vocalis = engine == "vocalis";
+    const bool custom = engine == "custom";
+    if (!custom)
+        m_otherEngine = engine;
+    updateEngineTooltip(*m_engine);
+    const QSignalBlocker serverBlocker(m_useServer);
+    m_useServer->setChecked(custom);
+
+    const QString localModelName =
+        m_customModel->isChecked() ? m_modelPath->text() : m_model->currentData().toString();
+    populateCaptionLanguages(*m_output, local ? TranslatorEngine::Local : TranslatorEngine::Vocalis,
+                             m_outputLanguage, !whisperModelEnglishOnly(localModelName));
+    m_autoConnect->setEnabled(custom);
+    m_vocalisAutoConnect->setEnabled(vocalis && !m_sourceId.empty());
+    m_clearSeconds->setVisible(m_autoClear->isChecked());
+    m_model->setEnabled(!m_customModel->isChecked());
+    m_modelPath->setVisible(m_customModel->isChecked());
+    m_browse->setVisible(m_customModel->isChecked());
+    m_sampleInterval->setEnabled(m_sampling->currentData().toString() == "custom");
+    updateTwitchState();
 }
 
-void TranslatorSettingsDialog::onAutoClearToggled(bool checked)
+void TranslatorSettingsDialog::updateTwitchState()
 {
-    if (m_widgetAutoClearTime) {
-        m_widgetAutoClearTime->setVisible(checked);
-    }
-}
+    // Twitch publishing needs a Vocalis account session with Twitch linked,
+    // with any engine (see TwitchSubtitlePublisher for Local/Custom).
+    VocalisSession session;
+    const bool signedIn = VocalisSessionManager::load(session) && !session.streamerKey.isEmpty();
+    const bool linked = signedIn && session.twitchConnected && !session.twitchChannelId.isEmpty();
+    const bool pairing = m_auth.isPairing();
+    const bool showSignIn = !signedIn;
 
-void TranslatorSettingsDialog::onPartialModeChanged(int index)
-{
-    bool isCustom = (m_cmbPartialMode->itemData(index).toString() == "custom");
-    m_widgetCustomInterval->setVisible(isCustom);
-}
+    m_twitchSignIn->setVisible(showSignIn);
+    m_twitchSignIn->setEnabled(showSignIn && !pairing);
+    m_twitchSignIn->setText(pairing ? "Waiting for sign-in…" : "Sign in to Vocalis");
+    m_twitchLink->setVisible(signedIn && !linked);
+    m_broadcast->setVisible(linked);
+    m_twitchLanguages->setVisible(linked);
+    m_twitchQuota->setVisible(linked);
+    m_broadcast->setEnabled(linked);
+    m_twitchLanguages->setEnabled(linked);
 
-void TranslatorSettingsDialog::loadCurrentSettings()
-{
-    obs_source_t *source = get_active_filter_source();
-    if (!source) return;
-
-    obs_data_t *settings = obs_source_get_settings(source);
-    if (!settings) return;
-
-    m_chkUseRemote->setChecked(obs_data_get_bool(settings, "use_remote_transcription"));
-    m_txtWsUrl->setText(obs_data_get_string(settings, "ws_url"));
-    m_txtWsToken->setText(obs_data_get_string(settings, "ws_token"));
-
-    const char *mode = obs_data_get_string(settings, "partial_mode");
-    int mode_idx = m_cmbPartialMode->findData(mode ? mode : "balanced");
-    if (mode_idx >= 0) m_cmbPartialMode->setCurrentIndex(mode_idx);
-
-    int custom_ms = (int)obs_data_get_int(settings, "custom_partial_interval_ms");
-    if (custom_ms < 500) custom_ms = 500;
-    if (custom_ms > 5000) custom_ms = 5000;
-    m_spnCustomInterval->setValue(custom_ms);
-
-    bool isCustom = (m_cmbPartialMode->currentData().toString() == "custom");
-    m_widgetCustomInterval->setVisible(isCustom);
-
-    const char *model = obs_data_get_string(settings, "model_settings");
-    int model_idx = m_cmbModel->findData(model ? model : "ggml-tiny.bin");
-    if (model_idx >= 0) m_cmbModel->setCurrentIndex(model_idx);
-
-    bool use_custom = obs_data_get_bool(settings, "use_custom_model");
-    m_chkUseCustomModel->setChecked(use_custom);
-    m_widgetCustomModel->setVisible(use_custom);
-    m_cmbModel->setEnabled(!use_custom);
-    m_txtCustomModelPath->setText(obs_data_get_string(settings, "custom_model_path"));
-
-    m_chkUseGpu->setChecked(obs_data_get_bool(settings, "processing_mode"));
-    m_spnThreads->setValue((int)obs_data_get_int(settings, "whisper_threads"));
-
-    const char *lang_in = obs_data_get_string(settings, "lang_in");
-    int in_idx = m_cmbLangIn->findData(lang_in ? lang_in : "auto");
-    if (in_idx >= 0) m_cmbLangIn->setCurrentIndex(in_idx);
-
-    const char *lang_out = obs_data_get_string(settings, "lang_out");
-    int out_idx = m_cmbLangOut->findData(lang_out ? lang_out : "original");
-    if (out_idx >= 0) m_cmbLangOut->setCurrentIndex(out_idx);
-
-    m_spnVadThreshold->setValue(obs_data_get_double(settings, "vad_rms"));
-    m_spnMinSpeechMs->setValue((int)obs_data_get_int(settings, "vad_min_speech"));
-    m_spnHangoverMs->setValue((int)obs_data_get_int(settings, "vad_hangover"));
-
-    int autoClearSecs = (int)obs_data_get_int(settings, "auto_clear_seconds");
-    if (autoClearSecs <= 0) {
-        m_chkAutoClear->setChecked(false);
-        m_widgetAutoClearTime->setVisible(false);
-        m_spnAutoClearSeconds->setValue(5);
+    if (!signedIn) {
+        m_twitchState->setText(pairing ? "Waiting for sign-in…" : "Not signed in");
+        m_twitchHint->setText(pairing
+            ? "Complete the sign-in in the Account tab."
+            : "To send captions to the Vocalis Captions Twitch extension, sign in to Vocalis.");
+        m_twitchHint->show();
+    } else if (!linked) {
+        m_twitchState->setText("Unlinked");
+        m_twitchHint->setText("Link your Twitch account to send captions to the extension.");
+        m_twitchHint->show();
     } else {
-        m_chkAutoClear->setChecked(true);
-        m_widgetAutoClearTime->setVisible(true);
-        m_spnAutoClearSeconds->setValue(autoClearSecs);
+        const auto channel = session.twitchUsername.isEmpty() ? session.twitchChannelId
+                                                             : '@' + session.twitchUsername;
+        m_twitchState->setText(QString("Linked: %1").arg(channel));
+        m_twitchHint->hide();
     }
-
-    obs_data_release(settings);
+    updateTwitchLanguages(false);
 }
 
-void TranslatorSettingsDialog::onSaveClicked()
+void TranslatorSettingsDialog::updateTwitchLanguages(bool trim)
 {
-    saveSettings();
-    accept();
+    const auto output = m_output->currentData().toString();
+    const QString spoken = m_spoken->currentData().toString().trimmed().toLower();
+    const bool translated = output != "original" && output != m_spoken->currentData().toString();
+    const int limit = translated ? 3 : 4;
+    int extra = 0;
+    for (auto *check : m_languages) {
+        // The spoken (input) language is not a Twitch destination: hide it
+        // and never count it toward the 4 slots.
+        const bool isSpoken = check->property("language").toString() == spoken;
+        check->setVisible(!isSpoken);
+        if (isSpoken) {
+            if (trim && check->isChecked()) {
+                const QSignalBlocker blocker(check);
+                check->setChecked(false);
+            }
+            continue;
+        }
+        const bool additional = !translated || check->property("language").toString() != output;
+        if (check->isChecked() && additional) {
+            if (trim && extra >= limit) {
+                const QSignalBlocker blocker(check);
+                check->setChecked(false);
+            } else {
+                ++extra;
+            }
+        }
+    }
+    m_twitchQuota->setText(QString("Language slots: %1 / 4").arg(extra + (translated ? 1 : 0)));
+    m_twitchQuota->setToolTip(translated ? QString("OBS captions use the %1 slot").arg(m_output->currentText())
+                                       : QString("No translation slot used for OBS captions"));
+    const bool localMode = m_engine->currentData().toString() == "local";
+    const QString localModelName =
+        m_customModel->isChecked() ? m_modelPath->text() : m_model->currentData().toString();
+    const bool localEnAvailable = localMode && !whisperModelEnglishOnly(localModelName) && output == "en";
+    for (auto *check : m_languages) {
+        const QString code = check->property("language").toString();
+        const bool duplicate = translated && code == output;
+        const bool isSpoken = code == spoken;
+        // Local mode can only produce English (when translating); other
+        // destinations stay visible but locked (still uncheckable).
+        const bool enabled = localMode ? (check->isChecked() || (localEnAvailable && code == "en"))
+                                       : (check->isChecked() || duplicate || extra < limit);
+        check->setEnabled(!isSpoken && enabled);
+    }
+}
+
+QVariantMap TranslatorSettingsDialog::values() const
+{
+    QStringList langs;
+    const QString spoken = m_spoken->currentData().toString().trimmed().toLower();
+    for (auto *language : m_languages)
+        if (language->isChecked() && language->property("language").toString() != spoken)
+            langs.append(language->property("language").toString());
+    return {
+        {"engine_mode", m_engine->currentData()},
+        {"target_source_name", m_captionSource->currentData()},
+        {"lang_in", m_spoken->currentData()},
+        {"lang_out", m_outputLanguage},
+        {"auto_connect", m_autoConnect->isChecked()},
+        {"auto_clear_seconds", m_autoClear->isChecked() ? m_clearSeconds->value() : 0},
+        {"model_settings", m_model->currentData()},
+        {"use_custom_model", m_customModel->isChecked()},
+        {"custom_model_path", m_modelPath->text().trimmed()},
+        {"local_compute", m_compute->currentData()},
+        {"whisper_threads", m_threads->value()},
+        {"ws_url", m_serverUrl->text().trimmed()},
+        {"ws_token", m_serverToken->text().trimmed()},
+        {"twitch_enabled", m_broadcast->isChecked()},
+        {"twitch_target_langs", langs.join(',')},
+        {"partial_mode", m_sampling->currentData()},
+        {"custom_partial_interval_ms", m_sampleInterval->value()},
+        {"vad_threshold", m_voiceSensitivity->value()},
+        {"vad_rms", m_silenceThreshold->value()},
+        {"vad_min_speech", m_minSpeech->value()},
+        {"vad_hangover", m_hangover->value()},
+    };
 }
 
 void TranslatorSettingsDialog::saveSettings()
 {
-    obs_source_t *source = get_active_filter_source();
-    if (!source) return;
+    OBSSource source = OBSGetStrongRef(m_source);
+    OBSSourceAutoRelease attached = get_translator_filter(m_sourceId);
+    if (!source || source.Get() != attached.Get()) {
+        m_error->setText("Audio source unavailable");
+        m_error->show();
+        return;
+    }
 
-    obs_data_t *settings = obs_source_get_settings(source);
-    if (!settings) return;
+    const auto current = values();
+    QVariantMap changes;
+    for (auto it = current.cbegin(); it != current.cend(); ++it)
+        if (it.value() != m_initialValues.value(it.key()))
+            changes.insert(it.key(), it.value());
 
-    obs_data_set_bool(settings, "use_remote_transcription", m_chkUseRemote->isChecked());
-    obs_data_set_string(settings, "ws_url", m_txtWsUrl->text().trimmed().toUtf8().constData());
-    obs_data_set_string(settings, "ws_token", m_txtWsToken->text().trimmed().toUtf8().constData());
-    obs_data_set_string(settings, "partial_mode", m_cmbPartialMode->currentData().toString().toUtf8().constData());
-    int custom_val = m_spnCustomInterval->value();
-    if (custom_val < 500) custom_val = 500;
-    if (custom_val > 5000) custom_val = 5000;
-    obs_data_set_int(settings, "custom_partial_interval_ms", custom_val);
-
-    obs_data_set_string(settings, "model_settings", m_cmbModel->currentData().toString().toUtf8().constData());
-    obs_data_set_bool(settings, "use_custom_model", m_chkUseCustomModel->isChecked());
-    obs_data_set_string(settings, "custom_model_path", m_txtCustomModelPath->text().trimmed().toUtf8().constData());
-
-    obs_data_set_bool(settings, "processing_mode", m_chkUseGpu->isChecked());
-    obs_data_set_int(settings, "whisper_threads", m_spnThreads->value());
-
-    obs_data_set_string(settings, "lang_in", m_cmbLangIn->currentData().toString().toUtf8().constData());
-    obs_data_set_string(settings, "lang_out", m_cmbLangOut->currentData().toString().toUtf8().constData());
-
-    obs_data_set_double(settings, "vad_rms", m_spnVadThreshold->value());
-    obs_data_set_int(settings, "vad_min_speech", m_spnMinSpeechMs->value());
-    obs_data_set_int(settings, "vad_hangover", m_spnHangoverMs->value());
-
-    int autoClearVal = m_chkAutoClear->isChecked() ? m_spnAutoClearSeconds->value() : 0;
-    obs_data_set_int(settings, "auto_clear_seconds", autoClearVal);
-
-    obs_source_update(source, settings);
-    obs_data_release(settings);
+    const auto url = current.value("ws_url").toString();
+    if (changes.contains("ws_url") && !url.isEmpty() && !valid_translator_server(url.toStdString())) {
+        m_error->setText("Enter a valid WebSocket URL");
+        m_error->show();
+        m_tabs->setCurrentWidget(m_serverPage);
+        m_serverUrl->setFocus();
+        return;
+    }
+    applySettings(source, changes);
+    accept();
 }

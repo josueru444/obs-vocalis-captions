@@ -106,6 +106,11 @@ jobs:
 
       - name: Build Plugin 🧱
         uses: ./.github/actions/build-plugin
+        env:
+          VOCALIS_PROD_WS_URL: ${{ vars.VOCALIS_PROD_WS_URL || secrets.VOCALIS_PROD_WS_URL }}
+          VOCALIS_PROD_API_URL: ${{ vars.VOCALIS_PROD_API_URL || secrets.VOCALIS_PROD_API_URL }}
+          VOCALIS_PAIRING_WEB_URL: ${{ vars.VOCALIS_PAIRING_WEB_URL || secrets.VOCALIS_PAIRING_WEB_URL }}
+          VOCALIS_DASHBOARD_URL: ${{ vars.VOCALIS_DASHBOARD_URL || secrets.VOCALIS_DASHBOARD_URL }}
         with:
           target: x64
           config: ${{ needs.check-event.outputs.config }}
@@ -137,3 +142,27 @@ jobs:
         with:
           name: ${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-windows-x64-${{ needs.check-event.outputs.commitHash }}
           path: ${{ github.workspace }}/release/${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-windows-x64*.*
+
+  windows-tests:
+    name: Unit tests for Windows
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt for tests
+        uses: jurplel/install-qt-action@d325aaf2a8baeeda41ad0b5d39f84a6af9bcf005 # v4.3.0
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          archives: qtbase
+          cache: true
+      - name: Build and run QtTest suites
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $testBuild = Join-Path $env:RUNNER_TEMP "vocalis-unit-tests"
+          cmake -S tests -B $testBuild -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build $testBuild --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir $testBuild -C Release --output-on-failure

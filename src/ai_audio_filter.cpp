@@ -1,6 +1,17 @@
 #include "ai_audio_filter.h"
 #include "audio_processor.h"
 #include "remote_transcriber.h"
+#include "vocalis_endpoints.h"
+#include "ui/vocalis_session_manager.h"
+#include "ui/twitch_subtitle_publisher.h"
+#include "ui/twitch_session_manager.h"
+#include "ui/translator_dock.h"
+#include "ui/whisper_model_manager.h"
+
+#include <QFileInfo>
+#include <QStringList>
+#include <QUuid>
+#include <QUrlQuery>
 
 #include <obs-frontend-api.h>
 #include <media-io/audio-resampler.h>
@@ -19,6 +30,7 @@
 #include <queue>
 #include <deque>
 #include <condition_variable>
+#include <chrono>
 #include <cmath>
 #include <algorithm>
 #include <cctype>
@@ -35,14 +47,15 @@ static const size_t OVERLAP_MS = 200;
 
 // Define data structures
 struct VadState {
-	bool speaking = false;
+	std::atomic<bool> speaking{false};
 	std::vector<float> speech_frames;
 	std::vector<float> preroll;
 	std::vector<float> overlap_buffer;
 	size_t silence_ms = 0;
 	size_t speech_ms = 0;
 	size_t last_partial_ms = 0;
-	size_t sentence_id = 0;
+	// atomic: leído desde el worker y escrito también desde el UI thread (clear_active_filter_subtitles)
+	std::atomic<size_t> sentence_id{0};
 };
 
 struct AudioSegment {
@@ -57,22 +70,40 @@ struct ai_filter_data {
 	RemoteTranscriber *remote_client; // Remote WebSocket client instance
 
 	// Store configuration parameters
-	bool use_remote_transcription; // Enable remote WebSocket server
+	TranslatorEngine engine{TranslatorEngine::Local};
+	bool use_remote_transcription{false};
+	bool auto_connect{false};      // Connect automatically on filter startup
 	std::string ws_url;            // WebSocket server target URL
 	std::string ws_token;          // Authentication token
-	std::string connection_status{"🔴 Desconectado"};
+	std::string connection_status{"Disconnected"};
 	std::mutex status_mutex;
+	std::mutex backend_mutex;
+	std::mutex configuration_mutex;
 	obs_source_t *self_source{nullptr};
 	std::string current_language;
 	std::string target_language;
 	bool local_translation;
-	bool use_gpu;
+	bool use_gpu{true};
 	int whisper_threads;
 	std::string current_model_path;
 	std::string target_source_name;
 
+	// Publishing of already-transcribed captions to Twitch (local/custom
+	// engines). In Vocalis engine mode the /ws/audio gateway publishes.
+	TwitchSubtitlePublisher *twitch_publisher{nullptr};
+	std::string twitch_session_id; // immutable after creation
+	std::mutex last_caption_mutex;
+	std::string last_caption;
+
+	// Twitch Extension configuration
+	bool twitch_enabled{false};
+	bool allow_offline_subtitles{false};
+	std::atomic<bool> twitch_active{false};
+	std::atomic<bool> can_connect{false};
+	std::string twitch_target_langs;
+
 	// Configure partial update interval
-	size_t partial_send_interval_ms{1000};
+	std::atomic<size_t> partial_send_interval_ms{1000};
 
 	// Queue raw PCM frames for worker thread
 	std::deque<std::vector<float>> pcm_raw_queue;
@@ -81,10 +112,13 @@ struct ai_filter_data {
 	uint32_t obs_sample_rate{0};
 
 	// Manage VAD and segment queue
-	float vad_silence_rms_threshold{0.003f};
-	size_t vad_min_speech_ms{250};
-	size_t vad_silence_hangover_ms{800};
+	std::atomic<float> vad_threshold{0.50f};
+	std::atomic<float> vad_silence_rms_threshold{0.003f};
+	std::atomic<size_t> vad_min_speech_ms{250};
+	std::atomic<size_t> vad_silence_hangover_ms{500};
+	std::atomic<float> current_vad_prob{0.0f};
 	VadState vad;
+	std::vector<float> vad_accum_buffer;
 	std::queue<AudioSegment> segment_queue;
 	std::mutex queue_mutex;
 	std::condition_variable cv;
@@ -101,7 +135,7 @@ struct ai_filter_data {
 
 	// ── Auto-clear & Performance ──────────────────────────────────────────
 	obs_weak_source_t *subtitle_weak_ref{nullptr};
-	int auto_clear_seconds{5};
+	int auto_clear_seconds{0};
 	size_t max_lines{3};
 
 	SubtitleAnimator *animator{nullptr};
@@ -112,42 +146,159 @@ struct ai_filter_data {
 
 	bool was_skipping{false};
 	std::atomic<bool> is_paused{false};
+	// Señal del UI thread al worker para que aplique un reset VAD thread-safe.
+	// El UI thread solo activa este flag; el worker lo consume en su próxima iteración (≤50 ms).
+	std::atomic<bool> clear_requested{false};
+
+	int last_synced_max_lines{0};
+	int last_synced_width{0};
+	int last_synced_font_size{0};
+	uint64_t last_source_enum_time{0};
 };
 
 static std::mutex s_filters_mutex;
 static std::vector<ai_filter_data*> s_active_filters;
 
-	// Construct WebSocket URL with parameters
-static std::string build_full_ws_url(const std::string &url, const std::string &token, const std::string &lang_in, const std::string &lang_out, const std::string &show_partial)
+const char *translator_engine_key(TranslatorEngine engine)
 {
-	auto trim_string = [](std::string s) {
-		s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c); }), s.end());
-		return s;
-	};
+    switch (engine) {
+    case TranslatorEngine::Vocalis: return "vocalis";
+    case TranslatorEngine::Local: return "local";
+    case TranslatorEngine::Custom: return "custom";
+    }
+    return "local";
+}
 
-	std::string clean_url = trim_string(url);
-	std::string clean_token = trim_string(token);
+TranslatorEngine get_translator_engine(obs_data_t *settings)
+{
+    const std::string engine = obs_data_get_string(settings, "engine_mode");
+    if (engine == "vocalis")
+        return TranslatorEngine::Vocalis;
+    if (engine == "custom")
+        return TranslatorEngine::Custom;
+    if (engine == "local" || !obs_data_get_bool(settings, "use_remote_transcription"))
+        return TranslatorEngine::Local;
 
-	if (clean_url.empty()) return clean_url;
-	std::string full_url = clean_url;
-	bool has_query = (full_url.find('?') != std::string::npos);
+    const QString url = QString::fromUtf8(obs_data_get_string(settings, "ws_url")).trimmed();
+    if (url.isEmpty() || url == "default" || url == VocalisEndpoints::getDefaultWsUrl())
+        return TranslatorEngine::Vocalis;
+    return TranslatorEngine::Custom;
+}
 
-	auto append_param = [&](const std::string &key, const std::string &val) {
-		if (val.empty()) return;
-		// Do not duplicate parameter if already present in full_url
-		if (has_query && (full_url.find("?" + key + "=") != std::string::npos || full_url.find("&" + key + "=") != std::string::npos))
-			return;
+static bool valid_server_url(const QUrl &url)
+{
+    return url.isValid() && !url.host().isEmpty() && (url.scheme() == "ws" || url.scheme() == "wss");
+}
 
-		if (has_query) full_url += "&" + key + "=" + val;
-		else { full_url += "?" + key + "=" + val; has_query = true; }
-	};
+bool valid_translator_server(const std::string &url)
+{
+    return valid_server_url(QUrl(QString::fromStdString(url).trimmed()));
+}
 
-	append_param("token", clean_token);
-	append_param("lang_in", trim_string(lang_in));
-	append_param("lang_out", trim_string(lang_out));
-	append_param("show_partial", show_partial);
+struct RemoteEndpoint {
+    std::string url;
+    std::string token;
+};
 
-	return full_url;
+// English-only Whisper models (ggml-*.en.bin, distil-*) cannot translate.
+// Filename heuristic for UI/settings; audio_processor's runtime check via
+// whisper_is_multilingual() is authoritative during inference.
+static bool english_only_model_name(const std::string &path)
+{
+    const QString name = QFileInfo(QString::fromStdString(path)).fileName().toLower();
+    return name.contains(".en.") || name.contains("distil");
+}
+
+std::string limit_twitch_languages(const std::string &languages, const std::string &input,
+                                  const std::string &output)
+{
+    const QString caption = QString::fromStdString(output);
+    const QString spoken = QString::fromStdString(input).trimmed().toLower();
+    const bool translated = !output.empty() && output != "original" && input != output;
+    // At most 4 translated languages in total: a translated caption uses
+    // one slot (3 extras remain); otherwise 4 destination slots. The spoken
+    // (input) language is never a destination and never counts.
+    int remaining = translated ? 3 : 4;
+    QStringList selected;
+    for (const auto &value : QString::fromStdString(languages).split(',', Qt::SkipEmptyParts)) {
+        const auto language = value.trimmed().toLower();
+        if (language.isEmpty() || language == spoken || selected.contains(language))
+            continue;
+        const bool extra = !translated || language != caption;
+        if (extra && remaining == 0)
+            continue;
+        selected.append(language);
+        if (extra)
+            --remaining;
+    }
+    return selected.join(',').toStdString();
+}
+
+static RemoteEndpoint remote_endpoint(ai_filter_data &filter, bool streaming)
+{
+    std::lock_guard<std::mutex> lock(filter.configuration_mutex);
+    RemoteEndpoint endpoint;
+    const bool useVocalis = filter.engine == TranslatorEngine::Vocalis;
+    bool linked = false;
+    QString channel;
+    QUrl url;
+
+    if (useVocalis) {
+        VocalisSession session;
+        if (VocalisSessionManager::load(session)) {
+            endpoint.token = session.streamerKey.trimmed().toStdString();
+            channel = session.twitchChannelId.trimmed();
+            linked = session.twitchConnected && !channel.isEmpty();
+        } else {
+            endpoint.token = TwitchSessionManager::getStoredStreamerKey().trimmed().toStdString();
+        }
+        if (!endpoint.token.empty())
+            url.setUrl(VocalisEndpoints::getDefaultWsUrl());
+    } else {
+        endpoint.token = QString::fromStdString(filter.ws_token).trimmed().toStdString();
+        url.setUrl(QString::fromStdString(filter.ws_url).trimmed());
+    }
+
+    filter.can_connect = valid_server_url(url);
+    // No offline publishing: the Twitch extension is only visible while the
+    // channel is live, so allow_offline has no effect and no UI anymore.
+    filter.twitch_active = filter.can_connect && useVocalis && linked && filter.twitch_enabled && streaming;
+    if (!filter.can_connect)
+        return endpoint;
+
+    QUrlQuery query(url);
+    auto setParam = [&query](const QString &key, const QString &value) {
+        query.removeAllQueryItems(key);
+        if (!value.isEmpty())
+            query.addQueryItem(key, value);
+    };
+
+    setParam("lang_in", QString::fromStdString(filter.current_language));
+    setParam("lang_out", QString::fromStdString(filter.target_language));
+    setParam("show_partial", "true");
+    setParam("twitch_enabled", useVocalis ? (filter.twitch_active ? "true" : "false") : "");
+    setParam("broadcaster_id", channel);
+    if (filter.twitch_active) {
+        const auto languages = limit_twitch_languages(filter.twitch_target_langs, filter.current_language,
+                                                     filter.target_language);
+        // Send target_langs even when empty ("target_langs="): an absent
+        // parameter makes the backend apply its legacy default destinations,
+        // which would resurrect languages the user removed in the dock.
+        query.removeAllQueryItems("target_langs");
+        query.addQueryItem("target_langs", QString::fromStdString(languages));
+    } else {
+        setParam("target_langs", QString());
+    }
+
+    url.setQuery(query);
+    endpoint.url = url.toEncoded().toStdString();
+    return endpoint;
+}
+
+static void update_remote_endpoint(ai_filter_data &filter, bool streaming, bool connectNow = false)
+{
+    const RemoteEndpoint endpoint = remote_endpoint(filter, streaming);
+    filter.remote_client->update_endpoint(endpoint.url, endpoint.token, connectNow);
 }
 
 // Format and sanitize transcription text
@@ -183,18 +334,53 @@ static bool is_repetitive(const std::string &text)
 	if (words.size() < 4)
 		return false;
 
-	std::unordered_map<std::string, int> bigram_counts;
-	for (size_t i = 0; i + 1 < words.size(); ++i) {
-		std::string bigram = words[i] + " " + words[i + 1];
-		bigram_counts[bigram]++;
-		if (bigram_counts[bigram] >= 3)
-			return true;
+	// 1. Detect consecutive single-word loops (e.g. "gracias gracias gracias gracias")
+	int consec_word = 1;
+	for (size_t i = 1; i < words.size(); ++i) {
+		if (words[i] == words[i - 1]) {
+			consec_word++;
+			if (consec_word >= 3)
+				return true;
+		} else {
+			consec_word = 1;
+		}
 	}
 
-	std::unordered_set<std::string> unique_words(words.begin(), words.end());
-	float unique_ratio = (float)unique_words.size() / (float)words.size();
-	if (unique_ratio < 0.35f)
-		return true;
+	// 2. Detect consecutive bigram loops (e.g. "thank you thank you thank you")
+	if (words.size() >= 6) {
+		int consec_bigram = 1;
+		for (size_t i = 2; i + 1 < words.size(); i += 2) {
+			if (words[i] == words[i - 2] && words[i + 1] == words[i - 1]) {
+				consec_bigram++;
+				if (consec_bigram >= 3)
+					return true;
+			} else {
+				consec_bigram = 1;
+			}
+		}
+	}
+
+	// 3. Detect consecutive trigram loops (e.g. "suscribete a mi canal suscribete a mi canal")
+	if (words.size() >= 9) {
+		int consec_trigram = 1;
+		for (size_t i = 3; i + 2 < words.size(); i += 3) {
+			if (words[i] == words[i - 3] && words[i + 1] == words[i - 2] && words[i + 2] == words[i - 1]) {
+				consec_trigram++;
+				if (consec_trigram >= 3)
+					return true;
+			} else {
+				consec_trigram = 1;
+			}
+		}
+	}
+
+	// 4. Low vocabulary diversity only on short segments (hallucination burst)
+	if (words.size() >= 8 && words.size() <= 35) {
+		std::unordered_set<std::string> unique_words(words.begin(), words.end());
+		float unique_ratio = (float)unique_words.size() / (float)words.size();
+		if (unique_ratio < 0.28f)
+			return true;
+	}
 
 	return false;
 }
@@ -241,17 +427,22 @@ static std::string sanitize_text(const std::string &text)
 	for (char c : result) {
 		lower_res += std::tolower(static_cast<unsigned char>(c));
 	}
-	if (lower_res.find("thanks for watching") != std::string::npos ||
-	    lower_res.find("subtitles by") != std::string::npos ||
-	    lower_res.find("subtitled by") != std::string::npos ||
-	    lower_res.find("amara.org") != std::string::npos ||
-	    lower_res.find("subscribe") != std::string::npos ||
-	    lower_res.find("suscríbete") != std::string::npos) {
-		return "";
+	// Filter common Whisper hallucination artifacts (only when the segment is short and predominantly the artifact)
+	if (result.length() < 50) {
+		if (lower_res.find("thanks for watching") != std::string::npos ||
+		    lower_res.find("subtitles by") != std::string::npos ||
+		    lower_res.find("subtitled by") != std::string::npos ||
+		    lower_res.find("amara.org") != std::string::npos ||
+		    lower_res.find("subscribe") != std::string::npos ||
+		    lower_res.find("suscríbete") != std::string::npos) {
+			return "";
+		}
 	}
 
-	if (is_repetitive(result))
+	if (is_repetitive(result)) {
+		blog(LOG_DEBUG, "[AI Translator] Suppressed repetitive text: '%s'", result.c_str());
 		return "";
+	}
 
 	return result;
 }
@@ -265,6 +456,119 @@ static void update_subtitle_source(ai_filter_data *data, const std::string &text
 	data->animator->update_text(text, is_final, sentence_id);
 }
 
+// Single fan-out for every caption result: burned-in OBS source always, and
+// (for non-Vocalis engines) the Twitch extension via the no-billing
+// /api/v1/twitch/local-subtitles endpoint. In Vocalis engine mode the
+// /ws/audio gateway already publishes to Twitch, so the publisher is skipped
+// to avoid duplicate subtitles. Publishing requires only a Vocalis account
+// session (streamer key) with Twitch linked; it never routes audio through
+// the Vocalis transcription engine.
+static void emit_caption(ai_filter_data *data, const std::string &text, bool is_final, size_t sentence_id,
+                         const std::map<std::string, std::string> &translations = {},
+                         const std::string &original_text = "")
+{
+	update_subtitle_source(data, text, is_final, sentence_id);
+	if (!data)
+		return;
+	{
+		std::lock_guard<std::mutex> lock(data->last_caption_mutex);
+		data->last_caption = text;
+	}
+	if (!data->twitch_publisher || text.empty())
+		return;
+
+	TranslatorEngine engine;
+	bool twitch_enabled;
+	bool local_translation;
+	std::string lang_in;
+	std::string lang_out;
+	std::string twitch_langs;
+	{
+		std::lock_guard<std::mutex> lock(data->configuration_mutex);
+		engine = data->engine;
+		twitch_enabled = data->twitch_enabled;
+		local_translation = data->local_translation;
+		lang_in = data->current_language;
+		lang_out = data->target_language;
+		twitch_langs = data->twitch_target_langs;
+	}
+	if (engine == TranslatorEngine::Vocalis || !twitch_enabled || data->is_paused.load())
+		return;
+
+	VocalisSession session;
+	QString streamer_key;
+	QString channel_id;
+	if (VocalisSessionManager::load(session) && session.twitchConnected) {
+		streamer_key = session.streamerKey.trimmed();
+		channel_id = session.twitchChannelId.trimmed();
+	}
+	if (streamer_key.isEmpty()) // legacy fallback, mirrors remote_endpoint()
+		streamer_key = TwitchSessionManager::getStoredStreamerKey().trimmed();
+	if (streamer_key.isEmpty() || channel_id.isEmpty())
+		return;
+
+	QString effective_lang = QString::fromStdString(lang_out).trimmed().toLower();
+	if (effective_lang.isEmpty() || effective_lang == "original")
+		effective_lang = QString::fromStdString(lang_in).trimmed().toLower();
+	if (engine == TranslatorEngine::Local) {
+		// English only when the user asked for it AND the loaded model can
+		// translate; otherwise the text is in the spoken language.
+		const bool can_translate = data->processor && data->processor->can_translate();
+		effective_lang = (local_translation && can_translate)
+		                       ? QStringLiteral("en")
+		                       : QString::fromStdString(lang_in).trimmed().toLower();
+	}
+
+	QString payload_lang_in = QString::fromStdString(lang_in).trimmed().toLower();
+	if (payload_lang_in == "auto" || payload_lang_in.isEmpty())
+		payload_lang_in = effective_lang;
+	if (engine == TranslatorEngine::Local)
+		payload_lang_in = effective_lang; // only the effective text is known locally
+
+	QMap<QString, QString> translation_map;
+	for (const auto &[lang, value] : translations) {
+		const QString key = QString::fromStdString(lang).trimmed().toLower();
+		if (!key.isEmpty() && !value.empty())
+			translation_map.insert(key, QString::fromStdString(value));
+	}
+	const QString caption_text = QString::fromStdString(text);
+	if (!translation_map.contains(effective_lang))
+		translation_map.insert(effective_lang.isEmpty() ? payload_lang_in : effective_lang, caption_text);
+
+	QStringList targets;
+	const std::string limited = limit_twitch_languages(twitch_langs, payload_lang_in.toStdString(),
+	                                                   effective_lang.toStdString());
+	for (const QString &lang : QString::fromStdString(limited).split(',', Qt::SkipEmptyParts)) {
+		const QString trimmed = lang.trimmed().toLower();
+		if (!trimmed.isEmpty() && !targets.contains(trimmed))
+			targets.append(trimmed);
+	}
+	if (targets.isEmpty())
+		targets.append(payload_lang_in);
+	if (engine == TranslatorEngine::Local) {
+		// Local inference produces text in exactly one language (spoken, or
+		// English when translating): only that language is sent to Twitch,
+		// regardless of destinations stored for cloud engines.
+		targets = {effective_lang.isEmpty() ? payload_lang_in : effective_lang};
+	}
+
+	TwitchCaptionEvent event;
+	event.apiBaseUrl = VocalisEndpoints::getDefaultApiUrl();
+	event.streamerKey = streamer_key;
+	event.channelId = channel_id;
+	event.text = caption_text;
+	event.originalText = QString::fromStdString(original_text);
+	event.langIn = payload_lang_in;
+	event.effectiveLang = effective_lang;
+	event.targetLanguages = targets;
+	event.translations = translation_map;
+	event.sentenceId = static_cast<qint64>(sentence_id);
+	event.isFinal = is_final;
+	event.allowOffline = false; // no offline publishing (see remote_endpoint)
+	event.sessionId = QString::fromStdString(data->twitch_session_id);
+	data->twitch_publisher->enqueue(std::move(event));
+}
+
 // Forward declarations — defined later in this file, used by transcription_worker
 static std::vector<float> *get_audio_buffer(ai_filter_data *data);
 static void _flush_segment(ai_filter_data *filter_data);
@@ -273,6 +577,45 @@ static void _flush_segment(ai_filter_data *filter_data);
 static void transcription_worker(ai_filter_data *data)
 {
 	while (!data->stop_worker.load()) {
+
+		// ── Aplicar clear solicitado desde el UI thread de forma thread-safe ─────────────────
+		// El UI thread solo activa clear_requested; el worker lo aplica aquí donde es el único
+		// propietario del estado VAD (speech_frames, preroll, overlap_buffer, vad_accum_buffer).
+		if (data->clear_requested.exchange(false, std::memory_order_acq_rel)) {
+			blog(LOG_INFO, "[AI Translator] Worker: aplicando clear VAD solicitado desde UI thread");
+
+			// 1. Resetear máquina de estados VAD
+			data->vad.speaking = false;
+			data->vad.speech_frames.clear();
+			data->vad.preroll.clear();
+			data->vad.overlap_buffer.clear();
+			data->vad_accum_buffer.clear();
+			data->vad.speech_ms = 0;
+			data->vad.silence_ms = 0;
+			data->vad.last_partial_ms = 0;
+			data->current_vad_prob.store(0.0f, std::memory_order_relaxed);
+
+			// 2. Resetear contexto Silero VAD si está cargado
+			if (data->vad_ctx)
+				whisper_vad_reset_state(data->vad_ctx);
+
+			// 3. Purgar segment_queue y devolver buffers al pool
+			{
+				std::lock_guard<std::mutex> q_lock(data->queue_mutex);
+				while (!data->segment_queue.empty()) {
+					AudioSegment &front = data->segment_queue.front();
+					if (front.audio) {
+						front.audio->clear();
+						std::lock_guard<std::mutex> pool_lock(data->pool_mutex);
+						data->buffer_pool.push_back(front.audio);
+					}
+					data->segment_queue.pop();
+				}
+			}
+
+			blog(LOG_INFO, "[AI Translator] Worker: clear VAD completado, sentence_id=%zu",
+			     data->vad.sentence_id.load(std::memory_order_relaxed));
+		}
 
 		// Consume raw PCM frames from queue
 		{
@@ -325,90 +668,121 @@ static void transcription_worker(ai_filter_data *data)
 				mean /= (float)pcmf32.size();
 				for (float &s : pcmf32) s -= mean;
 
-				// Calculate RMS audio energy level
-				float sum = 0.0f;
-				for (float s : pcmf32) sum += s * s;
-				float rms = std::sqrt(sum / (float)pcmf32.size());
+				// Append resampled audio to VAD accumulator
+				data->vad_accum_buffer.insert(data->vad_accum_buffer.end(), pcmf32.begin(), pcmf32.end());
 
-				// Detect speech with Silero VAD (or fallback to RMS if VAD model missing)
-				bool is_speech = false;
-				if (data->vad_ctx) {
-					// Let Silero VAD decide without an artificial RMS gate, as WASAPI mic levels can be low
-					is_speech = whisper_vad_detect_speech_no_reset(
-						data->vad_ctx, pcmf32.data(), pcmf32.size());
-				} else {
-					is_speech = (rms > data->vad_silence_rms_threshold * 0.5f); // Sensitive threshold for RMS fallback
-				}
+				// Process audio in strict 512-sample windows (32 ms @ 16 kHz) required by Silero VAD v5
+				const size_t VAD_CHUNK_SAMPLES = 512;
+				const size_t CHUNK_MS = 32;
 
-				size_t frame_ms = (pcmf32.size() * 1000) / 16000;
+				while (data->vad_accum_buffer.size() >= VAD_CHUNK_SAMPLES) {
+					std::vector<float> chunk(data->vad_accum_buffer.begin(),
+					                         data->vad_accum_buffer.begin() + VAD_CHUNK_SAMPLES);
+					data->vad_accum_buffer.erase(data->vad_accum_buffer.begin(),
+					                             data->vad_accum_buffer.begin() + VAD_CHUNK_SAMPLES);
 
-				// Update VAD speech state machine
-				if (is_speech) {
-					if (!data->vad.speaking) {
-						data->vad.speaking = true;
-						data->vad.speech_frames = data->vad.overlap_buffer;
-						data->vad.speech_frames.insert(data->vad.speech_frames.end(),
-						                               data->vad.preroll.begin(),
-						                               data->vad.preroll.end());
-						data->vad.overlap_buffer.clear();
-						data->vad.speech_ms =
-							(data->vad.speech_frames.size() * 1000) / 16000;
-					}
-					data->vad.speech_frames.insert(data->vad.speech_frames.end(),
-					                               pcmf32.begin(), pcmf32.end());
-					data->vad.speech_ms += frame_ms;
-					data->vad.silence_ms = 0;
+					// Compute RMS energy for this chunk
+					float sum = 0.0f;
+					for (float s : chunk) sum += s * s;
+					float rms = std::sqrt(sum / (float)VAD_CHUNK_SAMPLES);
 
-					const size_t interval = data->partial_send_interval_ms;
-					if (interval > 0 &&
-					    data->vad.speech_ms - data->vad.last_partial_ms >= interval) {
-						data->vad.last_partial_ms = data->vad.speech_ms;
-						AudioSegment seg;
-						seg.audio = get_audio_buffer(data);
-						*seg.audio = data->vad.speech_frames;
-						seg.is_final = false;
-						seg.sentence_id = data->vad.sentence_id;
-						{
-							std::lock_guard<std::mutex> lock(data->queue_mutex);
-							data->segment_queue.push(seg);
+					// Evaluate speech presence with Silero VAD or RMS fallback
+					bool is_speech = false;
+					float speech_prob = 0.0f;
+
+					if (data->vad_ctx) {
+						if (whisper_vad_detect_speech_no_reset(data->vad_ctx, chunk.data(), (int)VAD_CHUNK_SAMPLES)) {
+							int n_probs = whisper_vad_n_probs(data->vad_ctx);
+							float *probs = whisper_vad_probs(data->vad_ctx);
+							if (probs && n_probs > 0) {
+								speech_prob = probs[0];
+							}
 						}
-						data->cv.notify_one();
-					}
-				} else {
-					data->vad.preroll.insert(data->vad.preroll.end(), pcmf32.begin(), pcmf32.end());
-					if (data->vad.preroll.size() > (PREROLL_MS * 16)) {
-						data->vad.preroll.erase(
-							data->vad.preroll.begin(),
-							data->vad.preroll.begin() +
-								(data->vad.preroll.size() - (PREROLL_MS * 16)));
-					}
-					if (data->vad.speaking) {
-						data->vad.speech_frames.insert(data->vad.speech_frames.end(),
-						                               pcmf32.begin(), pcmf32.end());
-						data->vad.silence_ms += frame_ms;
-						if (data->vad.silence_ms >= data->vad_silence_hangover_ms) {
-							_flush_segment(data);
+						data->current_vad_prob.store(speech_prob, std::memory_order_relaxed);
+
+						// Dual-threshold hysteresis for fast and accurate live transcription
+						float onset_thold = data->vad_threshold;
+						float offset_thold = std::max(0.10f, onset_thold - 0.15f);
+
+						if (data->vad.speaking) {
+							is_speech = (speech_prob >= offset_thold);
 						} else {
-							const size_t interval = data->partial_send_interval_ms;
-							if (interval > 0 &&
-							    data->vad.speech_ms - data->vad.last_partial_ms >= interval) {
-								data->vad.last_partial_ms = data->vad.speech_ms;
-								AudioSegment seg;
-								seg.audio = get_audio_buffer(data);
-								*seg.audio = data->vad.speech_frames;
-								seg.is_final = false;
-								seg.sentence_id = data->vad.sentence_id;
-								{
-									std::lock_guard<std::mutex> lock(data->queue_mutex);
-									data->segment_queue.push(seg);
+							is_speech = (speech_prob >= onset_thold);
+						}
+					} else {
+						is_speech = (rms > data->vad_silence_rms_threshold);
+						speech_prob = is_speech ? 1.0f : 0.0f;
+						data->current_vad_prob.store(speech_prob, std::memory_order_relaxed);
+					}
+
+					// Update VAD speech state machine
+					if (is_speech) {
+						if (!data->vad.speaking) {
+							data->vad.speaking = true;
+							data->vad.speech_frames = data->vad.overlap_buffer;
+							data->vad.speech_frames.insert(data->vad.speech_frames.end(),
+							                               data->vad.preroll.begin(),
+							                               data->vad.preroll.end());
+							data->vad.overlap_buffer.clear();
+							data->vad.speech_ms =
+								(data->vad.speech_frames.size() * 1000) / 16000;
+						}
+						data->vad.speech_frames.insert(data->vad.speech_frames.end(),
+						                               chunk.begin(), chunk.end());
+						data->vad.speech_ms += CHUNK_MS;
+						data->vad.silence_ms = 0;
+
+						const size_t interval = data->partial_send_interval_ms;
+						if (interval > 0 &&
+						    data->vad.speech_ms - data->vad.last_partial_ms >= interval) {
+							data->vad.last_partial_ms = data->vad.speech_ms;
+							AudioSegment seg;
+							seg.audio = get_audio_buffer(data);
+							*seg.audio = data->vad.speech_frames;
+							seg.is_final = false;
+							seg.sentence_id = data->vad.sentence_id.load(std::memory_order_relaxed);
+							{
+								std::lock_guard<std::mutex> lock(data->queue_mutex);
+								data->segment_queue.push(seg);
+							}
+							data->cv.notify_one();
+						}
+					} else {
+						data->vad.preroll.insert(data->vad.preroll.end(), chunk.begin(), chunk.end());
+						if (data->vad.preroll.size() > (PREROLL_MS * 16)) {
+							data->vad.preroll.erase(
+								data->vad.preroll.begin(),
+								data->vad.preroll.begin() +
+									(data->vad.preroll.size() - (PREROLL_MS * 16)));
+						}
+						if (data->vad.speaking) {
+							data->vad.speech_frames.insert(data->vad.speech_frames.end(),
+							                               chunk.begin(), chunk.end());
+							data->vad.silence_ms += CHUNK_MS;
+							if (data->vad.silence_ms >= data->vad_silence_hangover_ms) {
+								_flush_segment(data);
+							} else {
+								const size_t interval = data->partial_send_interval_ms;
+								if (interval > 0 &&
+								    data->vad.speech_ms - data->vad.last_partial_ms >= interval) {
+									data->vad.last_partial_ms = data->vad.speech_ms;
+									AudioSegment seg;
+									seg.audio = get_audio_buffer(data);
+									*seg.audio = data->vad.speech_frames;
+									seg.is_final = false;
+									seg.sentence_id = data->vad.sentence_id.load(std::memory_order_relaxed);
+									{
+										std::lock_guard<std::mutex> lock(data->queue_mutex);
+										data->segment_queue.push(seg);
+									}
+									data->cv.notify_one();
 								}
-								data->cv.notify_one();
 							}
 						}
 					}
+					if (data->vad.speaking && data->vad.speech_ms >= MAX_SEGMENT_MS)
+						_flush_segment(data);
 				}
-				if (data->vad.speaking && data->vad.speech_ms >= MAX_SEGMENT_MS)
-					_flush_segment(data);
 
 				raw_lock.lock();
 			} // end while pcm_raw_queue
@@ -451,7 +825,7 @@ static void transcription_worker(ai_filter_data *data)
 					std::lock_guard<std::mutex> pool_lock(data->pool_mutex);
 					data->buffer_pool.push_back(segment.audio);
 				}
-			} else if (data->use_remote_transcription && data->remote_client) {
+			} else if (data->remote_client) {
 				// Send segment to remote WebSocket server
 				blog(LOG_DEBUG,
 				     "[AI Translator] -> Remote: send segment %zu (%s, %zu samples)",
@@ -461,12 +835,36 @@ static void transcription_worker(ai_filter_data *data)
 				                                segment.is_final);
 			} else if (data->processor) {
 				// Process segment with local Whisper model
-				std::string raw_texto = data->processor->process_audio(
-					*segment.audio, data->current_language, data->local_translation, "",
-					data->whisper_threads);
+				const auto transcription_started = std::chrono::steady_clock::now();
+                std::string language;
+                bool translate;
+                int threads;
+                {
+                    std::lock_guard<std::mutex> lock(data->configuration_mutex);
+                    language = data->current_language;
+                    translate = data->local_translation;
+                    threads = data->whisper_threads;
+                }
+                std::string raw_texto = data->processor->process_audio(*segment.audio, language, translate, "", threads);
+				const auto transcription_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+					std::chrono::steady_clock::now() - transcription_started);
+				size_t queued_segments = 0;
+				{
+					std::lock_guard<std::mutex> queue_lock(data->queue_mutex);
+					queued_segments = data->segment_queue.size();
+				}
+				const char *source_name = data->context ? obs_source_get_name(data->context) : "(unknown)";
+				blog(LOG_INFO,
+				     "[AI Translator] Local segment source='%s' id=%zu kind=%s audio_ms=%zu elapsed_ms=%lld queued=%zu",
+				     source_name ? source_name : "(unknown)",
+				     segment.sentence_id,
+				     segment.is_final ? "FINAL" : "PARTIAL",
+				     (segment.audio->size() * 1000) / 16000,
+				     (long long)transcription_elapsed.count(),
+				     queued_segments);
 				std::string texto = sanitize_text(raw_texto);
 				if (!texto.empty() || segment.is_final)
-					update_subtitle_source(data, texto, segment.is_final, segment.sentence_id);
+					emit_caption(data, texto, segment.is_final, segment.sentence_id);
 			}
 
 			// Return buffer to pool
@@ -479,147 +877,184 @@ static void transcription_worker(ai_filter_data *data)
 	}
 }
 
-// Handle connect button click event
-static bool on_connect_clicked(obs_properties_t *props, obs_property_t *p, void *data)
+std::string get_filter_connection_status(void *data)
 {
-	(void)props;
-	(void)p;
-	ai_filter_data *fd = static_cast<ai_filter_data *>(data);
-	if (!fd || !fd->remote_client)
-		return false;
-
-	std::string show_partial = "true";
-	std::string full_url = build_full_ws_url(fd->ws_url, fd->ws_token,
-	                                          fd->current_language, fd->target_language, show_partial);
-
-	if (full_url.empty()) {
-		blog(LOG_INFO, "[AI Translator] Connect button pressed with empty URL -> Disconnecting");
-	} else {
-		blog(LOG_INFO, "[AI Translator] Connect button pressed -> %s", full_url.c_str());
-	}
-	fd->remote_client->update_url(full_url);
-
-	bool url_changed = (full_url != fd->remote_client->get_url());
-	bool is_connected = fd->remote_client->is_connected();
-
-	// Optimistically update the UI to show that an action is taking place.
-	// The true status will be updated asynchronously.
-	std::string optimistic_status;
-	if (full_url.empty()) {
-		optimistic_status = "🔴 Desconectado";
-	} else if (url_changed || !is_connected) {
-		optimistic_status = "🟡 Conectando / Verificando...";
-	} else {
-		// URL didn't change and we are already connected. Fetch the true status from the background thread safely.
-		std::lock_guard<std::mutex> lock(fd->status_mutex);
-		optimistic_status = fd->connection_status;
-	}
-
-	obs_property_t *status_prop = obs_properties_get(props, "status_label");
-	if (status_prop) {
-		obs_property_set_description(status_prop, ("Estado: " + optimistic_status).c_str());
-	}
-
-	return true; // Force UI refresh
+    auto *filter = static_cast<ai_filter_data *>(data);
+    if (!filter)
+        return "Disconnected";
+    std::lock_guard<std::mutex> lock(filter->status_mutex);
+    return filter->connection_status;
 }
 
-// Exported getter for the Qt UI
-std::string get_filter_connection_status(void* data) {
-	ai_filter_data* fd = static_cast<ai_filter_data*>(data);
-	if (!fd) return "Desconocido";
-	std::lock_guard<std::mutex> lock(fd->status_mutex);
-	return fd->connection_status;
+static bool filter_is_attached(obs_source_t *source)
+{
+    if (!source || obs_source_removed(source))
+        return false;
+    obs_source_t *parent = obs_filter_get_parent(source);
+    return parent && !obs_source_removed(parent);
 }
 
-static ai_filter_data* get_filter_locked(void *filter_ptr) {
-	if (s_active_filters.empty()) return nullptr;
-	if (filter_ptr) {
-		for (ai_filter_data *fd : s_active_filters) {
-			if (static_cast<void*>(fd) == filter_ptr) return fd;
-		}
-	}
-	return s_active_filters.front();
+static ai_filter_data *find_filter_locked(const std::string &uuid)
+{
+    if (uuid.empty())
+        return nullptr;
+    for (ai_filter_data *filter : s_active_filters) {
+        if (filter_is_attached(filter->context) && uuid == obs_source_get_uuid(filter->context))
+            return filter;
+    }
+    return nullptr;
 }
 
-std::vector<ActiveFilterItem> get_active_filter_list() {
+std::vector<ActiveFilterItem> get_active_filter_list()
+{
+    std::lock_guard<std::mutex> lock(s_filters_mutex);
+    std::vector<ActiveFilterItem> filters;
+    for (ai_filter_data *filter : s_active_filters) {
+        obs_source_t *source = filter->context;
+        if (!filter_is_attached(source))
+            continue;
+        std::string name = obs_source_get_name(obs_filter_get_parent(source));
+        const std::string filterName = obs_source_get_name(source);
+        if (!filterName.empty() && filterName != "Translator" && filterName != "Traductor" && filterName != "Traductor IA")
+            name += " (" + filterName + ")";
+        filters.push_back({obs_source_get_uuid(source), name});
+    }
+    return filters;
+}
+
+obs_source_t *get_translator_filter(const std::string &uuid)
+{
+    std::lock_guard<std::mutex> lock(s_filters_mutex);
+    ai_filter_data *filter = find_filter_locked(uuid);
+    return filter ? obs_source_get_ref(filter->context) : nullptr;
+}
+
+obs_source_t *get_active_filter_source()
+{
+    std::lock_guard<std::mutex> lock(s_filters_mutex);
+    return s_active_filters.empty() ? nullptr : s_active_filters.front()->context;
+}
+
+
+FilterStatusInfo get_active_filter_status(const std::string &uuid)
+{
+    FilterStatusInfo info;
+    std::lock_guard<std::mutex> lock(s_filters_mutex);
+    ai_filter_data *filter = find_filter_locked(uuid);
+    if (!filter)
+        return info;
+
+    info.has_active_filter = true;
+    info.can_connect = filter->can_connect;
+    info.twitch_active = filter->twitch_active;
+    info.is_paused = filter->is_paused.load();
+    info.in_speech = filter->vad.speaking;
+    info.vad_model_loaded = filter->vad_ctx != nullptr;
+    info.speech_probability = filter->current_vad_prob.load(std::memory_order_relaxed);
+    obs_source_t *parent = obs_filter_get_parent(filter->context);
+    info.is_muted = obs_source_muted(parent) || !obs_source_active(parent);
+
+    std::lock_guard<std::mutex> backendLock(filter->backend_mutex);
+    info.model_ready = filter->processor && filter->processor->is_ready();
+    if (filter->remote_client) {
+        info.is_connected = filter->remote_client->is_connected();
+        info.is_connecting = filter->remote_client->is_connecting();
+        info.remaining_seconds = filter->remote_client->get_remaining_seconds();
+        info.expires_at_ms = filter->remote_client->get_expires_at_ms();
+        info.server_offset_ms = filter->remote_client->get_server_offset_ms();
+        std::lock_guard<std::mutex> statusLock(filter->status_mutex);
+        info.connection_status = filter->connection_status;
+    }
+
+    {
+        std::lock_guard<std::mutex> captionLock(filter->last_caption_mutex);
+        info.last_caption = filter->last_caption;
+    }
+    if (filter->twitch_publisher) {
+        info.twitch_state = filter->twitch_publisher->state().toStdString();
+        info.twitch_reason = filter->twitch_publisher->reason().toStdString();
+        info.twitch_publishing = info.twitch_state == "ready" || info.twitch_state == "publishing";
+    }
+    {
+        std::lock_guard<std::mutex> cfgLock(filter->configuration_mutex);
+        if (filter->engine != TranslatorEngine::Vocalis)
+            info.twitch_active = info.twitch_publishing;
+    }
+    return info;
+}
+
+void trigger_active_filter_connect(const std::string &uuid)
+{
+    const bool streaming = obs_frontend_streaming_active();
+    std::vector<OBSSource> others;
+    {
+        std::lock_guard<std::mutex> lock(s_filters_mutex);
+        ai_filter_data *filter = find_filter_locked(uuid);
+        if (!filter || !filter->remote_client)
+            return;
+        for (ai_filter_data *other : s_active_filters) {
+            if (other != filter && filter_is_attached(other->context) && other->remote_client) {
+                other->remote_client->trigger_disconnect();
+                if (other->auto_connect)
+                    others.emplace_back(other->context);
+            }
+        }
+        update_remote_endpoint(*filter, streaming, true);
+    }
+
+    OBSDataAutoRelease changes = obs_data_create();
+    obs_data_set_bool(changes, "auto_connect", false);
+    for (const OBSSource &source : others)
+        obs_source_update(source, changes);
+    if (!others.empty())
+        obs_frontend_save();
+}
+
+void trigger_active_filter_disconnect(const std::string &uuid)
+{
+    OBSSourceAutoRelease source = get_translator_filter(uuid);
+    if (!source)
+        return;
+    {
+        std::lock_guard<std::mutex> lock(s_filters_mutex);
+        ai_filter_data *filter = find_filter_locked(uuid);
+        if (!filter || !filter->remote_client)
+            return;
+        filter->remote_client->trigger_disconnect();
+    }
+    OBSDataAutoRelease changes = obs_data_create();
+    obs_data_set_bool(changes, "auto_connect", false);
+    obs_source_update(source, changes);
+    obs_frontend_save();
+}
+
+void refresh_translator_connections()
+{
+    const bool streaming = obs_frontend_streaming_active();
+    std::lock_guard<std::mutex> lock(s_filters_mutex);
+    for (ai_filter_data *filter : s_active_filters) {
+        if (filter_is_attached(filter->context) && filter->remote_client)
+            update_remote_endpoint(*filter, streaming);
+    }
+}
+
+void refresh_translator_model(const std::string &fileName)
+{
+    for (const auto &item : get_active_filter_list()) {
+        OBSSourceAutoRelease source = get_translator_filter(item.uuid);
+        if (!source)
+            continue;
+        OBSDataAutoRelease settings = obs_source_get_settings(source);
+        if (get_translator_engine(settings) == TranslatorEngine::Local &&
+            !obs_data_get_bool(settings, "use_custom_model") &&
+            fileName == obs_data_get_string(settings, "model_settings"))
+            obs_source_update(source, nullptr);
+    }
+}
+
+void toggle_active_filter_pause(const std::string &uuid) {
 	std::lock_guard<std::mutex> lock(s_filters_mutex);
-	std::vector<ActiveFilterItem> list;
-	for (ai_filter_data *fd : s_active_filters) {
-		if (!fd) continue;
-		ActiveFilterItem item;
-		item.filter_ptr = static_cast<void*>(fd);
-		std::string name;
-		if (fd->context) {
-			obs_source_t *parent = obs_filter_get_parent(fd->context);
-			const char *pname = parent ? obs_source_get_name(parent) : nullptr;
-			const char *fname = obs_source_get_name(fd->context);
-			if (pname && pname[0] != '\0') {
-				name = std::string(pname);
-				if (fname && strcmp(fname, "Traductor") != 0 && strcmp(fname, "Traductor IA") != 0 && fname[0] != '\0') {
-					name += " (" + std::string(fname) + ")";
-				}
-			} else if (fname && fname[0] != '\0') {
-				name = fname;
-			}
-		}
-		if (name.empty()) {
-			name = "Micrófono " + std::to_string(list.size() + 1);
-		}
-		item.display_name = name;
-		list.push_back(item);
-	}
-	return list;
-}
-
-FilterStatusInfo get_active_filter_status(void *filter_ptr) {
-	FilterStatusInfo info;
-	std::lock_guard<std::mutex> lock(s_filters_mutex);
-	ai_filter_data* fd = get_filter_locked(filter_ptr);
-	if (!fd) {
-		info.has_active_filter = false;
-		return info;
-	}
-
-	info.has_active_filter = true;
-	info.filter_ptr = static_cast<void*>(fd);
-	info.is_remote = fd->use_remote_transcription;
-	{
-		std::lock_guard<std::mutex> slock(fd->status_mutex);
-		info.connection_status = fd->connection_status;
-	}
-	info.server_url = fd->ws_url;
-	info.in_speech = fd->vad.speaking;
-	info.input_lang = fd->current_language.empty() ? "auto" : fd->current_language;
-	info.target_lang = fd->target_language.empty() ? "en" : fd->target_language;
-	info.is_paused = fd->is_paused.load();
-	info.source_context = fd->context;
-	if (fd->context) {
-		obs_source_t *parent = obs_filter_get_parent(fd->context);
-		if (parent) {
-			info.is_muted = obs_source_muted(parent) || !obs_source_active(parent);
-		}
-	}
-	return info;
-}
-
-void trigger_active_filter_reconnect(void *filter_ptr) {
-	std::lock_guard<std::mutex> lock(s_filters_mutex);
-	ai_filter_data* fd = get_filter_locked(filter_ptr);
-	if (fd && fd->use_remote_transcription && fd->remote_client) {
-		blog(LOG_INFO, "[AI Translator] Triggering manual reconnect from UI...");
-		std::string full_url = build_full_ws_url(fd->ws_url, fd->ws_token,
-		                                         fd->current_language, fd->target_language, "true");
-		{
-			std::lock_guard<std::mutex> slock(fd->status_mutex);
-			fd->connection_status = "🟡 Conectando...";
-		}
-		fd->remote_client->update_url(full_url);
-	}
-}
-
-void toggle_active_filter_pause(void *filter_ptr) {
-	std::lock_guard<std::mutex> lock(s_filters_mutex);
-	ai_filter_data* fd = get_filter_locked(filter_ptr);
+	ai_filter_data* fd = find_filter_locked(uuid);
 	if (fd) {
 		bool current = fd->is_paused.load();
 		fd->is_paused.store(!current);
@@ -627,255 +1062,161 @@ void toggle_active_filter_pause(void *filter_ptr) {
 	}
 }
 
-void clear_active_filter_subtitles(void *filter_ptr) {
-	std::lock_guard<std::mutex> lock(s_filters_mutex);
-	ai_filter_data* fd = get_filter_locked(filter_ptr);
-	if (fd) {
-		blog(LOG_INFO, "[AI Translator] Clearing active subtitles and audio queues from UI...");
 
-		// 1. Purge raw PCM queue
+void clear_active_filter_subtitles(const std::string &uuid) {
+	std::lock_guard<std::mutex> lock(s_filters_mutex);
+	ai_filter_data* fd = find_filter_locked(uuid);
+	if (fd) {
+		blog(LOG_INFO, "[AI Translator] Clear solicitado desde UI — señalizando worker thread...");
+
+		// 1. Purgar raw PCM queue (seguro: raw_pcm_mutex protege este deque)
 		{
 			std::lock_guard<std::mutex> raw_lock(fd->raw_pcm_mutex);
 			fd->pcm_raw_queue.clear();
 		}
 
-		// 2. Purge segment queue and return buffers to pool
-		{
-			std::lock_guard<std::mutex> q_lock(fd->queue_mutex);
-			while (!fd->segment_queue.empty()) {
-				if (fd->segment_queue.front().audio) {
-					fd->segment_queue.front().audio->clear();
-					std::lock_guard<std::mutex> pool_lock(fd->pool_mutex);
-					fd->buffer_pool.push_back(fd->segment_queue.front().audio);
-				}
-				fd->segment_queue.pop();
-			}
-		}
+		// 2. Avanzar sentence_id atómicamente para invalidar respuestas en vuelo del servidor.
+		//    El worker leerá el nuevo ID en su próxima iteración.
+		fd->vad.sentence_id.fetch_add(1, std::memory_order_relaxed);
 
-		// 3. Reset VAD state machine and buffers
-		fd->vad.speaking = false;
-		fd->vad.speech_frames.clear();
-		fd->vad.preroll.clear();
-		fd->vad.overlap_buffer.clear();
-		fd->vad.speech_ms = 0;
-		fd->vad.silence_ms = 0;
-		fd->vad.last_partial_ms = 0;
-		// Advance sentence ID to invalidate any in-flight or delayed server responses
-		fd->vad.sentence_id++;
+		// 3. Señalizar al worker thread para que aplique el reset VAD de forma thread-safe.
+		//    El worker es el único propietario legítimo de vad.speaking, vad.speech_frames,
+		//    vad.preroll, vad.overlap_buffer y vad_accum_buffer. Modificarlos desde el UI
+		//    thread sin sincronización es una data race (UB en C++). El worker aplicará
+		//    el reset al inicio de su próxima iteración (latencia máxima: 50 ms).
+		fd->clear_requested.store(true, std::memory_order_release);
 
-		// 4. Reset Silero VAD state if active
-		if (fd->vad_ctx) {
-			whisper_vad_reset_state(fd->vad_ctx);
-		}
-
-		// 5. Clear animator display state
+		// 4. Limpiar el estado del animator (tiene su propio mutex interno — thread-safe)
 		if (fd->animator) {
 			fd->animator->clear();
 		}
 
-		// 6. Push clear to target subtitle source
+		// 5. Enviar clear inmediato al source de subtítulos para que la pantalla se vacíe
 		update_subtitle_source(fd, "", true, (size_t)-1);
+
+		blog(LOG_INFO, "[AI Translator] Clear UI completado. Worker aplicará reset VAD en próxima iteración (<50ms).");
 	}
 }
 
-obs_source_t* get_active_filter_source(void *filter_ptr) {
-	std::lock_guard<std::mutex> lock(s_filters_mutex);
-	ai_filter_data* fd = get_filter_locked(filter_ptr);
-	if (fd) {
-		return fd->context;
-	}
-	return nullptr;
-}
-
-// Handle remote transcription toggle event
-static bool on_remote_transcription_toggled(obs_properties_t *props, obs_property_t *p,
-                                             obs_data_t *settings)
+static bool open_dock_clicked(obs_properties_t *, obs_property_t *property, void *data)
 {
-	(void)p;
-	bool use_remote = obs_data_get_bool(settings, "use_remote_transcription");
-	obs_property_t *model_group = obs_properties_get(props, "grp_models");
-	if (model_group)
-		obs_property_set_visible(model_group, !use_remote);
-	return true;
+    const auto *filter = static_cast<const ai_filter_data *>(data);
+    const bool registered = translator_dock_registered();
+    if (!registered)
+        init_translator_dock();
+    open_translator_dock(filter ? obs_source_get_uuid(filter->context) : nullptr);
+    if (property && (registered || translator_dock_registered())) {
+        obs_property_set_description(property, obs_module_text("DockAdded"));
+        obs_property_set_enabled(property, false);
+    }
+    return false;
 }
 
-// Build OBS plugin properties UI
-obs_properties_t *ai_filter_get_properties(void *data)
+static obs_properties_t *ai_filter_get_properties(void *data)
 {
-	(void)data;
-	obs_properties_t *props = obs_properties_create();
-
-	// ── Group 1: Local Transcription Engine (Whisper) ─────────────────────────
-	obs_properties_t *group_model = obs_properties_create();
-
-	obs_property_t *combo_model =
-		obs_properties_add_list(group_model, "model_settings", "Modelo predeterminado:",
-		                        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(combo_model, "Tiny (Rápido)", "ggml-tiny.bin");
-	obs_property_list_add_string(combo_model, "Base (Balanceado)", "ggml-base.bin");
-	obs_property_list_add_string(combo_model, "Small (Alta Precisión)", "ggml-small.bin");
-	obs_properties_add_text(
-		group_model, "model_help",
-		"Modelos más grandes (Small) ofrecen mayor precisión pero consumen más recursos.",
-		OBS_TEXT_INFO);
-
-	obs_properties_add_bool(group_model, "use_custom_model", "Usar modelo personalizado");
-	obs_properties_add_path(group_model, "custom_model_path", "O usa un modelo local (.bin):",
-	                        OBS_PATH_FILE,
-	                        "Modelos Whisper (*.bin);;Todos los archivos (*.*)", NULL);
-
-	obs_properties_add_bool(group_model, "processing_mode", "Usar Tarjeta de Video (GPU)");
-	obs_properties_add_text(
-		group_model, "gpu_help",
-		"Nota: Si falla la transcripción, desmarca esta casilla para usar tu procesador.",
-		OBS_TEXT_INFO);
-
-	obs_properties_add_group(props, "grp_models", "1. Motor de Transcripción Local (Whisper)",
-	                          OBS_GROUP_NORMAL, group_model);
-
-	// ── Group 2: Input Language ───────────────────────────────────────────────
-	obs_properties_t *group_translation = obs_properties_create();
-
-	obs_property_t *combo_in =
-		obs_properties_add_list(group_translation, "lang_in", "Idioma que vas a hablar:",
-		                        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(combo_in, "Automático", "auto");
-	obs_property_list_add_string(combo_in, "Español", "es");
-	obs_property_list_add_string(combo_in, "Inglés", "en");
-	obs_property_list_add_string(combo_in, "Polaco", "pl");
-
-	obs_property_t *combo_out =
-		obs_properties_add_list(group_translation, "lang_out", "Idioma de Traducción (Salida):",
-		                        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(combo_out, "Mismo que el original", "original");
-	obs_property_list_add_string(combo_out, "Inglés", "en");
-	obs_property_list_add_string(combo_out, "Español", "es");
-	obs_property_list_add_string(combo_out, "Polaco", "pl");
-
-	obs_properties_add_text(
-		group_translation, "trans_help",
-		"Nota: El motor local (Whisper) solo soporta traducir hacia el Inglés. El servidor remoto soporta todos.", OBS_TEXT_INFO);
-
-	obs_property_t *combo_target =
-		obs_properties_add_list(group_translation, "target_source_name", "Componente a usar:",
-		                        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(combo_target, "(No seleccionado / Inactivo)", "");
-
-	obs_enum_sources(
-		[](void *param, obs_source_t *source) {
-			obs_property_t *list = (obs_property_t *)param;
-			if (strcmp(obs_source_get_unversioned_id(source), "fuente_subtitulos_ia") == 0) {
-				const char *name = obs_source_get_name(source);
-				obs_property_list_add_string(list, name, name);
-			}
-			return true;
-		},
-		combo_target);
-	
-	obs_properties_add_group(props, "grp_translation", "2. Idioma y Visualización", OBS_GROUP_NORMAL,
-	                         group_translation);
-
-
-	// ── Group 4: Remote Transcription via WebSocket ───────────────────────────
-	obs_properties_t *group_remote = obs_properties_create();
-
-	obs_properties_add_text(group_remote, "ws_url", "URL del servidor WebSocket:",
-	                        OBS_TEXT_DEFAULT);
-	obs_properties_add_text(group_remote, "ws_token", "Token de Autenticación (Opcional):",
-	                        OBS_TEXT_DEFAULT);
-
-	std::string status_msg = "🔴 Desconectado";
-	if (data) {
-		ai_filter_data *fd = static_cast<ai_filter_data *>(data);
-		if (fd->use_remote_transcription) {
-			std::lock_guard<std::mutex> lock(fd->status_mutex);
-			status_msg = fd->connection_status;
-		} else {
-			status_msg = "⚪ Inactivo (Modo local activo)";
-		}
-	}
-	obs_properties_add_text(group_remote, "status_label", ("Estado: " + status_msg).c_str(),
-	                        OBS_TEXT_INFO);
-	obs_properties_add_button2(group_remote, "connect_btn", "🔌 Conectar / Refrescar",
-	                          on_connect_clicked, data);
-
-	obs_properties_add_text(
-		group_remote, "remote_info",
-		"El servidor debe responder con JSON:\n"
-		"{\"text\": \"...\", \"sentence_id\": N, \"is_final\": true}\n"
-		"El audio se envía codificado en Opus (16kHz, mono, 24kbps).",
-		OBS_TEXT_INFO);
-
-	obs_property_t *remote_group = obs_properties_add_group(
-		props, "use_remote_transcription", "3. Traducción Remota (WebSocket)",
-		OBS_GROUP_CHECKABLE, group_remote);
-	obs_property_set_modified_callback(remote_group, on_remote_transcription_toggled);
-
-	obs_properties_add_int(props, "auto_clear_seconds", "Ocultar tras X segundos de silencio (0=nunca):", 0, 30, 1);
-
-	// ── Group 4: Visualización Avanzada y Muestreo ────────────────────────────
-	obs_properties_t *group_partial = obs_properties_create();
-
-	obs_property_t *combo_partial =
-		obs_properties_add_list(group_partial, "partial_mode",
-		                        "Modo de actualización del texto:",
-		                        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(combo_partial, "Tiempo real  —  500 ms (Fluidez continua)", "realtime");
-	obs_property_list_add_string(combo_partial, "Balanceado   —  1300 ms (Recomendado)", "balanced");
-	obs_property_list_add_string(combo_partial, "Alta Precisión —  1800 ms (Frases completas)", "precision");
-	obs_property_list_add_string(combo_partial, "Personalizado  —  Configurar milisegundos exactos (Mín 500 ms)", "custom");
-
-	obs_properties_add_int_slider(group_partial, "custom_partial_interval_ms",
-	                              "Intervalo personalizado (ms):", 500, 5000, 50);
-
-	obs_properties_add_text(
-		group_partial, "partial_mode_help",
-		"⚠️ Advertencia: No se recomienda modificar el intervalo del muestreo del texto (por defecto es 1300 ms).\n\n"
-		"• Balanceado (1300 ms - Recomendado): Equilibrio óptimo entre velocidad y estabilidad.\n"
-		"• Tiempo real (500 ms): Fluidez inmediata sin pausas.\n"
-		"• Alta Precisión (1800 ms): Espera más audio para mayor contexto y precisión sintáctica.\n"
-		"• Personalizado: Permite ajustar libremente los milisegundos de muestreo (Mínimo: 500 ms).",
-		OBS_TEXT_INFO);
-
-	obs_properties_add_group(props, "grp_partial", "4. Visualización y Muestreo de Subtítulos",
-	                         OBS_GROUP_NORMAL, group_partial);
-
-	// ── Group 5: Advanced Options ─────────────────────────────────────────────
-	obs_properties_t *group_advanced = obs_properties_create();
-	obs_properties_add_int(group_advanced, "whisper_threads", "Hilos de CPU (Whisper):", 1, 8, 1);
-	obs_properties_add_float_slider(group_advanced, "vad_rms", "Umbral de Silencio (RMS)", 0.001, 0.02, 0.001);
-	obs_properties_add_int_slider(group_advanced, "vad_min_speech", "Tiempo mínimo de habla (ms)", 100, 2000, 100);
-	obs_properties_add_int_slider(group_advanced, "vad_hangover", "Retención de silencio (ms)", 100, 2000, 100);
-	
-	obs_properties_add_group(props, "grp_advanced", "5. Opciones Avanzadas", OBS_GROUP_NORMAL, group_advanced);
-
-	return props;
+    obs_properties_t *properties = obs_properties_create();
+    const bool dockVisible = translator_dock_visible();
+    const char *label = dockVisible ? obs_module_text("DockAdded")
+                        : translator_dock_registered() ? obs_module_text("OpenDock")
+                                                       : obs_module_text("AddDock");
+    auto *dockButton = obs_properties_add_button2(properties, "open_vocalis_dock", label,
+                                                  open_dock_clicked, data);
+    obs_property_set_enabled(dockButton, !dockVisible);
+    obs_property_set_long_description(dockButton, obs_module_text("DockHint"));
+    return properties;
 }
 
 // Return filter name string
 static const char *ai_filter_get_name(void *data)
 {
 	(void)data;
-	return "Traductor";
+	return obs_module_text("Translator");
 }
 
-// Apply updated plugin settings
+static void start_transcription_backend(ai_filter_data *filter)
+{
+    if (!filter->use_remote_transcription) {
+        std::lock_guard<std::mutex> lock(filter->backend_mutex);
+        filter->processor = new audio_processor(filter->current_model_path, filter->use_gpu);
+        return;
+    }
+
+    bool autoConnect = filter->auto_connect;
+    if (autoConnect) {
+        std::lock_guard<std::mutex> lock(s_filters_mutex);
+        for (const ai_filter_data *other : s_active_filters) {
+            if (other != filter && other->use_remote_transcription &&
+                (other->auto_connect || (other->remote_client && other->remote_client->is_connected()))) {
+                autoConnect = false;
+                break;
+            }
+        }
+    }
+    if (!autoConnect)
+        filter->auto_connect = false;
+
+    const RemoteEndpoint endpoint = remote_endpoint(*filter, obs_frontend_streaming_active());
+    auto result = [filter](const TranscriptionResult &response) {
+        std::string chosen = response.text;
+        std::string language;
+        {
+            std::lock_guard<std::mutex> lock(filter->configuration_mutex);
+            language = filter->target_language;
+        }
+        if (!language.empty() && language != "original") {
+            auto translation = response.translations.find(language);
+            if (translation != response.translations.end() && !translation->second.empty())
+                chosen = translation->second;
+        }
+        std::string text = sanitize_text(chosen);
+        if (!text.empty() || response.is_final)
+            emit_caption(filter, text, response.is_final, response.sentence_id,
+                         response.translations, response.original_text);
+    };
+    auto status = [filter](const std::string &message) {
+        std::lock_guard<std::mutex> lock(filter->status_mutex);
+        filter->connection_status = message;
+    };
+    status("Disconnected");
+
+    std::lock_guard<std::mutex> lock(filter->backend_mutex);
+    filter->remote_client = new RemoteTranscriber(endpoint.url, result, status, autoConnect, endpoint.token);
+}
+
+// Apply updated plugin settings.
 static void ai_filter_update(void *data, obs_data_t *settings)
 {
 	ai_filter_data *fd = static_cast<ai_filter_data *>(data);
 
-	std::string old_lang_in = fd->current_language;
-	std::string old_lang_out = fd->target_language;
+    const bool old_use_remote = fd->use_remote_transcription;
+    const bool old_use_gpu = fd->use_gpu;
+    const bool old_auto_connect = fd->auto_connect;
+    const auto engine = get_translator_engine(settings);
+    fd->use_remote_transcription = engine != TranslatorEngine::Local;
+    obs_data_set_bool(settings, "use_remote_transcription", fd->use_remote_transcription);
 
-	// Update basic settings (no backend restart required)
-	fd->target_source_name = obs_data_get_string(settings, "target_source_name");
-	fd->current_language = obs_data_get_string(settings, "lang_in");
-	fd->target_language = obs_data_get_string(settings, "lang_out");
-	fd->local_translation = (fd->target_language == "en");
-	fd->use_gpu = obs_data_get_bool(settings, "processing_mode");
-	fd->whisper_threads = (int)obs_data_get_int(settings, "whisper_threads");
+    {
+        std::lock_guard<std::mutex> lock(fd->configuration_mutex);
+        fd->engine = engine;
+        fd->target_source_name = obs_data_get_string(settings, "target_source_name");
+        fd->current_language = obs_data_get_string(settings, "lang_in");
+        fd->target_language = obs_data_get_string(settings, "lang_out");
+        if (engine == TranslatorEngine::Local && fd->target_language != "en")
+            fd->target_language = "original";
+        fd->local_translation = fd->target_language == "en";
+        fd->whisper_threads = int(obs_data_get_int(settings, "whisper_threads"));
+
+        fd->ws_url = obs_data_get_string(settings, "ws_url");
+        fd->ws_token = obs_data_get_string(settings, "ws_token");
+        fd->twitch_enabled = obs_data_get_bool(settings, "twitch_enabled");
+        fd->allow_offline_subtitles = obs_data_get_bool(settings, "allow_offline_subtitles");
+        fd->twitch_target_langs = obs_data_get_string(settings, "twitch_target_langs");
+    }
+    fd->use_gpu = std::string(obs_data_get_string(settings, "local_compute")) != "cpu";
 	fd->auto_clear_seconds = (int)obs_data_get_int(settings, "auto_clear_seconds");
 	fd->max_lines = (size_t)obs_data_get_int(settings, "max_lines");
+	double cfg_vad_thold = obs_data_get_double(settings, "vad_threshold");
+	fd->vad_threshold = (cfg_vad_thold > 0.0) ? (float)cfg_vad_thold : 0.50f;
 	fd->vad_silence_rms_threshold = (float)obs_data_get_double(settings, "vad_rms");
 	fd->vad_min_speech_ms = (size_t)obs_data_get_int(settings, "vad_min_speech");
 	fd->vad_silence_hangover_ms = (size_t)obs_data_get_int(settings, "vad_hangover");
@@ -935,120 +1276,70 @@ static void ai_filter_update(void *data, obs_data_t *settings)
 		fd->animator->set_max_lines(fd->max_lines);
 	}
 
-	// Determine Whisper model path
-	std::string old_path = fd->current_model_path;
-	std::string new_path;
-	bool use_custom = obs_data_get_bool(settings, "use_custom_model");
-	const char *custom_path = obs_data_get_string(settings, "custom_model_path");
+    const std::string oldPath = fd->current_model_path;
+    if (engine == TranslatorEngine::Local) {
+        QString modelPath;
+        if (obs_data_get_bool(settings, "use_custom_model")) {
+            const QString custom = QString::fromUtf8(obs_data_get_string(settings, "custom_model_path"));
+            const QFileInfo model(custom);
+            if ((model.suffix().compare("bin", Qt::CaseInsensitive) == 0 ||
+                 model.suffix().compare("gguf", Qt::CaseInsensitive) == 0) && model.isFile() && model.isReadable())
+                modelPath = custom;
+        } else {
+            const QString model = QString::fromUtf8(obs_data_get_string(settings, "model_settings"));
+            modelPath = WhisperModelManager::modelPath(model.isEmpty() ? QString("ggml-tiny.bin") : model);
+        }
 
-	if (use_custom && custom_path && custom_path[0] != '\0') {
-		new_path = custom_path;
-	} else {
-		const char *model_size = obs_data_get_string(settings, "model_settings");
-		char rel[256];
-		snprintf(rel, sizeof(rel), "models/%s", (model_size && *model_size) ? model_size : "ggml-tiny.bin");
+        // Keep a loaded model available while the newly selected one downloads.
+        if (modelPath.isEmpty() && !old_use_remote && fd->processor &&
+            fd->processor->is_ready() && QFileInfo(QString::fromStdString(oldPath)).isFile())
+            modelPath = QString::fromStdString(oldPath);
+        fd->current_model_path = modelPath.toStdString();
 
-		char *cfg_path = obs_module_config_path(rel);
-		if (cfg_path && os_file_exists(cfg_path)) {
-			new_path = cfg_path;
-			bfree(cfg_path);
-		} else {
-			if (cfg_path) bfree(cfg_path);
-			char *abs_path = obs_module_file(rel);
-			if (abs_path && os_file_exists(abs_path)) {
-				new_path = abs_path;
-				bfree(abs_path);
-			} else {
-				if (abs_path) bfree(abs_path);
-				blog(LOG_ERROR, "[AI Translator] Model file not found: %s", rel);
-			}
-		}
-	}
+        // English-only models cannot translate to English: caption stays Original.
+        {
+            std::lock_guard<std::mutex> lock(fd->configuration_mutex);
+            if (fd->target_language == "en" && english_only_model_name(fd->current_model_path)) {
+                fd->target_language = "original";
+                fd->local_translation = false;
+            }
+        }
+    }
 
-	// Read remote mode settings
-	std::string old_show_partial = "true";
-	std::string old_full_url = build_full_ws_url(fd->ws_url, fd->ws_token, old_lang_in, old_lang_out, old_show_partial);
-	bool old_use_remote = fd->use_remote_transcription;
-	bool old_use_gpu = fd->use_gpu;
+    fd->auto_connect = obs_data_get_bool(settings, "auto_connect");
 
-	bool new_use_remote = obs_data_get_bool(settings, "use_remote_transcription");
-	bool new_use_gpu = obs_data_get_bool(settings, "processing_mode");
-	std::string new_ws_url = obs_data_get_string(settings, "ws_url");
-	std::string new_ws_token = obs_data_get_string(settings, "ws_token");
+    if (fd->use_remote_transcription && fd->remote_client) {
+        if (fd->auto_connect != old_auto_connect)
+            fd->remote_client->set_auto_connect(fd->auto_connect);
+        update_remote_endpoint(*fd, obs_frontend_streaming_active());
+        return;
+    }
 
-	std::string new_show_partial = "true";
-	std::string new_full_url = build_full_ws_url(new_ws_url, new_ws_token, fd->current_language, fd->target_language, new_show_partial);
-	// Save updated values in data struct
-	fd->current_model_path = new_path;
-	fd->use_remote_transcription = new_use_remote;
-	fd->use_gpu = new_use_gpu;
-	fd->ws_url = new_ws_url;
-	fd->ws_token = new_ws_token;
+    // Creation initializes the backend after loading settings.
+    if (!fd->processor && !fd->remote_client)
+        return;
+    if (old_use_remote == fd->use_remote_transcription && oldPath == fd->current_model_path && old_use_gpu == fd->use_gpu)
+        return;
 
-	// ── Detect backend restart requirement ───────────────────────────────────
-	bool has_backend = (fd->processor != nullptr || fd->remote_client != nullptr);
-	bool mode_changed = has_backend && (new_use_remote != old_use_remote);
-	bool path_changed = has_backend && !new_use_remote && (new_path != old_path);
-	bool gpu_changed = has_backend && !new_use_remote && (new_use_gpu != old_use_gpu);
+    fd->stop_worker.store(true);
+    fd->raw_cv.notify_all();
+    fd->cv.notify_all();
+    if (fd->worker_thread.joinable())
+        fd->worker_thread.join();
 
-	// If remote mode is active and URL, token, or language parameters changed, update the remote client immediately.
-	if (has_backend && !mode_changed && new_use_remote && fd->remote_client) {
-		if (new_full_url != old_full_url) {
-			blog(LOG_INFO, "[AI Translator] Remote URL updated -> %s", new_full_url.c_str());
-			{
-				std::lock_guard<std::mutex> slock(fd->status_mutex);
-				fd->connection_status = "🟡 Conectando...";
-			}
-			fd->remote_client->update_url(new_full_url);
-		}
-		return;
-	}
+    {
+        std::lock_guard<std::mutex> backendLock(fd->backend_mutex);
+        delete fd->remote_client;
+        fd->remote_client = nullptr;
+        delete fd->processor;
+        fd->processor = nullptr;
+    }
+    start_transcription_backend(fd);
+    if (fd->use_remote_transcription)
+        obs_data_set_bool(settings, "auto_connect", fd->auto_connect);
 
-	if (!has_backend || (!mode_changed && !path_changed && !gpu_changed))
-		return; // First call or no structural backend change
-
-	blog(LOG_INFO, "[AI Translator] Reconfigure backend (mode=%s, path=%s, gpu=%s)",
-	     mode_changed ? "changed" : "-", path_changed ? "changed" : "-", gpu_changed ? "changed" : "-");
-
-	// ── 1. Stop worker thread ────────────────────────────────────────────
-	fd->stop_worker.store(true);
-	fd->cv.notify_all();
-	if (fd->worker_thread.joinable())
-		fd->worker_thread.join();
-
-	// ── 2. Destroy previous backend ──────────────────────────────────────────
-	if (fd->remote_client) {
-		delete fd->remote_client;
-		fd->remote_client = nullptr;
-	}
-	if (fd->processor) {
-		delete fd->processor;
-		fd->processor = nullptr;
-	}
-
-	// ── 3. Create new backend ────────────────────────────────────────────────
-	if (new_use_remote) {
-		blog(LOG_INFO, "[AI Translator] Start remote mode -> %s", new_full_url.c_str());
-		auto result_cb = [fd](const TranscriptionResult &r) {
-			std::string texto = sanitize_text(r.text);
-			if (!texto.empty() || r.is_final) {
-				update_subtitle_source(fd, texto, r.is_final, r.sentence_id);
-			}
-		};
-		auto status_cb = [fd](const std::string &status_text) {
-			std::lock_guard<std::mutex> lock(fd->status_mutex);
-			fd->connection_status = status_text;
-		};
-		fd->remote_client = new RemoteTranscriber(new_full_url, result_cb, status_cb);
-	} else {
-		blog(LOG_INFO, "[AI Translator] Start local mode (Whisper) model: '%s' (GPU: %s)",
-		     fd->current_model_path.c_str(), fd->use_gpu ? "ON" : "OFF");
-		fd->processor = new audio_processor(fd->current_model_path, fd->use_gpu);
-	}
-
-	// ── 4. Restart worker thread ─────────────────────────────────────────────
-	fd->stop_worker.store(false);
-	fd->worker_thread = std::thread(transcription_worker, fd);
+    fd->stop_worker.store(false);
+    fd->worker_thread = std::thread(transcription_worker, fd);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1059,6 +1350,7 @@ static void update_obs_text_source(ai_filter_data *data, const std::string &disp
 {
 	if (!data) return;
 
+    std::unique_lock<std::mutex> lock(data->configuration_mutex);
 	obs_source_t *custom_source = nullptr;
 	if (data->subtitle_weak_ref) {
 		custom_source = obs_weak_source_get_source(data->subtitle_weak_ref);
@@ -1095,6 +1387,28 @@ static void update_obs_text_source(ai_filter_data *data, const std::string &disp
 		}
 	}
 
+	// Automatic fallback: if target source not found or deleted, bind to any available fuente_subtitulos_ia
+	uint64_t now_ms = os_gettime_ns() / 1000000ULL;
+	if (!custom_source && (now_ms - data->last_source_enum_time > 1500ULL)) {
+		data->last_source_enum_time = now_ms;
+		obs_enum_sources(
+			[](void *p, obs_source_t *source) {
+				auto *target = (obs_source_t **)p;
+				if (strcmp(obs_source_get_unversioned_id(source), "fuente_subtitulos_ia") == 0) {
+					*target = obs_source_get_ref(source);
+					return false;
+				}
+				return true;
+			},
+			&custom_source);
+		if (custom_source) {
+			data->target_source_name = obs_source_get_name(custom_source);
+			data->subtitle_weak_ref = obs_source_get_weak_source(custom_source);
+			blog(LOG_INFO, "[AI Translator] Target subtitle source automatically rebound to active source '%s'",
+			     data->target_source_name.c_str());
+		}
+	}
+
 	if (custom_source != nullptr) {
 		std::string lang = data->target_language;
 		if (lang.empty() || lang == "original") lang = data->current_language;
@@ -1103,21 +1417,24 @@ static void update_obs_text_source(ai_filter_data *data, const std::string &disp
 
 		obs_data_t *settings = obs_source_get_settings(custom_source);
 
-		// Synchronize max_lines, auto_clear, and layout metrics dynamically from the subtitle source properties
+		// Synchronize the subtitle source layout when its values change.
 		int src_max_lines = (int)obs_data_get_int(settings, "max_lines");
-		int src_auto_clear = (int)obs_data_get_int(settings, "auto_clear_seconds");
 		int src_width = (int)obs_data_get_int(settings, "custom_width");
 		obs_data_t *font_obj = obs_data_get_obj(settings, "font");
 		int src_font_size = font_obj ? (int)obs_data_get_int(font_obj, "size") : 45;
 		if (font_obj) obs_data_release(font_obj);
 
 		if (data->animator) {
-			if (src_max_lines > 0)
+			if (src_max_lines > 0 && src_max_lines != data->last_synced_max_lines) {
+				data->last_synced_max_lines = src_max_lines;
 				data->animator->set_max_lines((size_t)src_max_lines);
-			if (src_auto_clear > 0)
-				data->animator->set_auto_clear_seconds(src_auto_clear);
-			if (src_width > 0 && src_font_size > 0)
+			}
+			if (src_width > 0 && src_font_size > 0 &&
+			    (src_width != data->last_synced_width || src_font_size != data->last_synced_font_size)) {
+				data->last_synced_width = src_width;
+				data->last_synced_font_size = src_font_size;
 				data->animator->set_layout_metrics(src_width, src_font_size);
+			}
 		}
 
 		obs_data_set_string(settings, "text", display_text.c_str());
@@ -1125,6 +1442,7 @@ static void update_obs_text_source(ai_filter_data *data, const std::string &disp
 		
 		// Pass is_partial flag so the source can apply partial/final color
 		obs_data_set_bool(settings, "_is_partial", is_partial);
+        lock.unlock();
 		obs_source_update(custom_source, settings);
 		obs_data_release(settings);
 		obs_source_release(custom_source);
@@ -1149,49 +1467,61 @@ static void *ai_filter_create(obs_data_t *settings, obs_source_t *source)
 	data->use_remote_transcription = false;
 	data->ws_url = "";
 	data->ws_token = "";
+	data->twitch_session_id = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
+	data->twitch_publisher = new TwitchSubtitlePublisher();
+	data->twitch_publisher->start();
 
-	// Read initial settings into data struct
-	ai_filter_update(data, settings);
-	
-	// Clear timer logic is now in transcription_worker
+    // Older scenes stored Twitch preferences with the account. Seed only fields
+    // without a saved user value so each source can keep its own choices.
+    VocalisSession session;
+    if (VocalisSessionManager::load(session) && session.twitchConnected) {
+        if (!obs_data_has_user_value(settings, "twitch_enabled"))
+            obs_data_set_bool(settings, "twitch_enabled", session.twitchBroadcastEnabled);
+        if (!obs_data_has_user_value(settings, "allow_offline_subtitles"))
+            obs_data_set_bool(settings, "allow_offline_subtitles", session.allowOffline);
+        if (!obs_data_has_user_value(settings, "twitch_target_langs"))
+            obs_data_set_string(settings, "twitch_target_langs", session.twitchTargetLangs.toUtf8().constData());
+    }
+    obs_data_erase(settings, "twitch_access_token");
 
-	// Create appropriate backend based on initial configuration
-	std::string show_partial_create = "true";
-	std::string full_url = build_full_ws_url(data->ws_url, data->ws_token, data->current_language, data->target_language, show_partial_create);
-	if (data->use_remote_transcription) {
-		blog(LOG_INFO, "[AI Translator] Create with remote mode -> %s", full_url.empty() ? "(empty url)" : full_url.c_str());
-		auto result_cb = [data](const TranscriptionResult &r) {
-			std::string texto = sanitize_text(r.text);
-			if (!texto.empty() || r.is_final) {
-				blog(LOG_INFO, "[AI Translator] <- Remote (%s): %s",
-				     r.is_final ? "FINAL" : "PARTIAL", texto.c_str());
-				update_subtitle_source(data, texto, r.is_final, r.sentence_id);
-			}
-		};
-		auto status_cb = [data](const std::string &status_text) {
-			std::lock_guard<std::mutex> lock(data->status_mutex);
-			data->connection_status = status_text;
-		};
-		data->remote_client = new RemoteTranscriber(full_url, result_cb, status_cb);
-	} else {
-		blog(LOG_INFO, "[AI Translator] Create with local mode (Whisper) model: '%s' (GPU: %s)",
-		     data->current_model_path.c_str(), data->use_gpu ? "ON" : "OFF");
-		data->processor = new audio_processor(data->current_model_path, data->use_gpu);
-	}
+    ai_filter_update(data, settings);
+    obs_data_set_string(settings, "engine_mode", translator_engine_key(data->engine));
+    start_transcription_backend(data);
+    if (data->use_remote_transcription)
+        obs_data_set_bool(settings, "auto_connect", data->auto_connect);
 
 	// Initialize Silero VAD
 	struct whisper_vad_context_params vad_params = whisper_vad_default_context_params();
-	char *vad_model_path = obs_module_file("models/silero_vad.bin");
-	if (vad_model_path) {
-		data->vad_ctx = whisper_vad_init_from_file_with_params(vad_model_path, vad_params);
-		bfree(vad_model_path);
-	} else {
-		data->vad_ctx = nullptr;
-		blog(LOG_WARNING, "[AI Translator] Silero VAD model not found. Using RMS fallback.");
+	std::string resolved_vad_path;
+	char *vad_file_path = obs_module_file("models/silero_vad.bin");
+	if (vad_file_path && os_file_exists(vad_file_path)) {
+		resolved_vad_path = vad_file_path;
+	}
+	if (vad_file_path) bfree(vad_file_path);
+
+	if (resolved_vad_path.empty()) {
+		char *vad_cfg_path = obs_module_config_path("models/silero_vad.bin");
+		if (vad_cfg_path && os_file_exists(vad_cfg_path)) {
+			resolved_vad_path = vad_cfg_path;
+		}
+		if (vad_cfg_path) bfree(vad_cfg_path);
 	}
 
-	if (!data->vad_ctx && vad_model_path) {
-		blog(LOG_WARNING, "[AI Translator] Failed to load Silero VAD model. Using RMS fallback.");
+	if (resolved_vad_path.empty() && os_file_exists("models/silero_vad.bin")) {
+		resolved_vad_path = "models/silero_vad.bin";
+	}
+
+	if (!resolved_vad_path.empty()) {
+		blog(LOG_INFO, "[AI Translator] Loading Silero VAD model from: '%s'", resolved_vad_path.c_str());
+		data->vad_ctx = whisper_vad_init_from_file_with_params(resolved_vad_path.c_str(), vad_params);
+		if (data->vad_ctx) {
+			blog(LOG_INFO, "[AI Translator] Silero VAD v5 initialized successfully.");
+		} else {
+			blog(LOG_WARNING, "[AI Translator] Failed to load Silero VAD model from '%s'. Using RMS fallback.", resolved_vad_path.c_str());
+		}
+	} else {
+		data->vad_ctx = nullptr;
+		blog(LOG_WARNING, "[AI Translator] Silero VAD model (models/silero_vad.bin) not found. Using RMS fallback.");
 	}
 
 	// Spawn worker thread for asynchronous transcription
@@ -1227,9 +1557,19 @@ static void ai_filter_destroy(void *data)
 
 	// 1. Stop worker threads
 	fd->stop_worker.store(true);
+	fd->raw_cv.notify_all();
 	fd->cv.notify_all();
 	if (fd->worker_thread.joinable())
 		fd->worker_thread.join();
+
+    // Wait for remote callbacks before releasing the subtitle animator.
+    delete fd->remote_client;
+    fd->remote_client = nullptr;
+
+    // Stop the Twitch publisher (joins its thread) before anything it could
+    // touch is released; it keeps no reference back to this filter.
+    delete fd->twitch_publisher;
+    fd->twitch_publisher = nullptr;
 
 	if (fd->animator) {
 		delete fd->animator;
@@ -1239,13 +1579,6 @@ static void ai_filter_destroy(void *data)
 	if (fd->subtitle_weak_ref) {
 		obs_weak_source_release(fd->subtitle_weak_ref);
 		fd->subtitle_weak_ref = nullptr;
-	}
-
-	// 2. Destroy RemoteTranscriber (destructor waits for network thread)
-	//    MUST happen before freeing fd to prevent callbacks to dangling memory.
-	if (fd->remote_client) {
-		delete fd->remote_client;
-		fd->remote_client = nullptr;
 	}
 
 	// Clean up segment queue and buffer pool
@@ -1294,19 +1627,25 @@ static void ai_filter_get_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "custom_model_path", "");
 	obs_data_set_default_int(settings, "whisper_threads", 4);
 	obs_data_set_default_bool(settings, "use_custom_model", false);
-	obs_data_set_default_bool(settings, "processing_mode", false);
+	obs_data_set_default_string(settings, "local_compute", "auto");
 	obs_data_set_default_bool(settings, "local_translation", false);
 	// Remote mode defaults
 	obs_data_set_default_bool(settings, "use_remote_transcription", false);
+	obs_data_set_default_bool(settings, "auto_connect", false);
 	obs_data_set_default_string(settings, "ws_url", "");
 	obs_data_set_default_string(settings, "ws_token", "");
-	obs_data_set_default_int(settings, "auto_clear_seconds", 5);
+	obs_data_set_default_int(settings, "auto_clear_seconds", 0);
 	obs_data_set_default_int(settings, "max_lines", 3);
 	obs_data_set_default_string(settings, "partial_mode", "balanced");
 	obs_data_set_default_int(settings, "custom_partial_interval_ms", 1000);
+	obs_data_set_default_double(settings, "vad_threshold", 0.50);
 	obs_data_set_default_double(settings, "vad_rms", 0.003);
 	obs_data_set_default_int(settings, "vad_min_speech", 250);
 	obs_data_set_default_int(settings, "vad_hangover", 500);
+	obs_data_set_default_bool(settings, "twitch_enabled", false);
+	obs_data_set_default_bool(settings, "allow_offline_subtitles", false);
+	obs_data_set_default_string(settings, "twitch_channel_id", "");
+	obs_data_set_default_string(settings, "twitch_target_langs", "en,fr,pt,ja");
 }
 
 // Fetch audio buffer from pool
@@ -1331,7 +1670,7 @@ static void _flush_segment(ai_filter_data *filter_data)
 		seg.audio = get_audio_buffer(filter_data);
 		*seg.audio = filter_data->vad.speech_frames;
 		seg.is_final = true;
-		seg.sentence_id = filter_data->vad.sentence_id;
+		seg.sentence_id = filter_data->vad.sentence_id.load(std::memory_order_relaxed);
 
 		{
 			std::lock_guard<std::mutex> lock(filter_data->queue_mutex);
@@ -1339,7 +1678,7 @@ static void _flush_segment(ai_filter_data *filter_data)
 		}
 		filter_data->cv.notify_one();
 
-		filter_data->vad.sentence_id++;
+		filter_data->vad.sentence_id.fetch_add(1, std::memory_order_relaxed);
 
 		size_t overlap_samples = OVERLAP_MS * 16;
 		if (filter_data->vad.speech_frames.size() > overlap_samples) {
@@ -1356,6 +1695,8 @@ static void _flush_segment(ai_filter_data *filter_data)
 	filter_data->vad.speech_ms = 0;
 	filter_data->vad.silence_ms = 0;
 	filter_data->vad.last_partial_ms = 0;
+	filter_data->vad_accum_buffer.clear();
+	filter_data->current_vad_prob.store(0.0f, std::memory_order_relaxed);
 
 	if (filter_data->vad_ctx)
 		whisper_vad_reset_state(filter_data->vad_ctx);
@@ -1366,38 +1707,42 @@ static struct obs_audio_data *ai_filter_audio(void *data, struct obs_audio_data 
 {
 	ai_filter_data *filter_data = static_cast<ai_filter_data *>(data);
 
+	bool remote_active = false;
+	bool local_active = false;
+	{
+		std::lock_guard<std::mutex> backend_lock(filter_data->backend_mutex);
+		remote_active = filter_data->remote_client != nullptr && filter_data->remote_client->is_connected();
+		local_active = filter_data->processor != nullptr;
+	}
+	bool has_backend = remote_active || local_active;
+	bool should_skip = !has_backend;
+
 	// Check if parent source is muted or inactive
 	obs_source_t *parent = obs_filter_get_parent(filter_data->context);
 	if (parent) {
 		bool is_muted = obs_source_muted(parent);
 		bool is_active = obs_source_active(parent);
-		bool should_skip = is_muted || !is_active;
+		should_skip = should_skip || is_muted || !is_active;
+	}
 
-		if (filter_data->was_skipping != should_skip) {
-			blog(LOG_INFO, "[AI Translator] Audio processing %s (muted=%d, active=%d)", 
-				should_skip ? "PAUSED (Muted/Inactive)" : "RESUMED", is_muted, is_active);
-			filter_data->was_skipping = should_skip;
-			if (should_skip) {
-				filter_data->vad.speaking = false;
-				filter_data->vad.speech_ms = 0;
-				filter_data->vad.silence_ms = 0;
-				if (filter_data->vad_ctx)
-					whisper_vad_reset_state(filter_data->vad_ctx);
-			}
-		}
-
-		if (should_skip || filter_data->is_paused.load()) {
-			return audio;
+	if (filter_data->was_skipping != should_skip) {
+		blog(LOG_INFO, "[AI Translator] Audio processing %s (no_backend=%d)", 
+			should_skip ? "PAUSED" : "RESUMED", !has_backend);
+		filter_data->was_skipping = should_skip;
+		if (should_skip) {
+			filter_data->vad.speaking = false;
+			filter_data->vad.speech_ms = 0;
+			filter_data->vad.silence_ms = 0;
+			filter_data->vad_accum_buffer.clear();
+			filter_data->current_vad_prob.store(0.0f, std::memory_order_relaxed);
+			if (filter_data->vad_ctx)
+				whisper_vad_reset_state(filter_data->vad_ctx);
 		}
 	}
 
-	if (filter_data->is_paused.load()) {
+	if (should_skip || filter_data->is_paused.load()) {
 		return audio;
 	}
-
-	// Only process if a transcription backend is active
-	bool has_backend =
-		(filter_data->processor != nullptr || filter_data->remote_client != nullptr);
 
 	if (has_backend) {
 		size_t num_samples = audio->frames;

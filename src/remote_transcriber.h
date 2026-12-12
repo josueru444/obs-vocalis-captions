@@ -34,7 +34,9 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,6 +44,8 @@
 // Represent transcription result received from remote server
 struct TranscriptionResult {
 	std::string text;
+	std::string original_text;
+	std::map<std::string, std::string> translations;
 	size_t sentence_id = 0;
 	bool is_final = false;
 };
@@ -57,25 +61,34 @@ public:
 	using ResultCallback = std::function<void(const TranscriptionResult &)>;
 	using StatusCallback = std::function<void(const std::string &)>;
 
-	explicit RemoteTranscriber(const std::string &url, ResultCallback on_result, StatusCallback on_status = nullptr);
+	explicit RemoteTranscriber(const std::string &url, ResultCallback on_result, StatusCallback on_status = nullptr, bool auto_connect = false, const std::string &auth_token = "");
 	~RemoteTranscriber();
 
 	// Disable copy and move operations
 	RemoteTranscriber(const RemoteTranscriber &) = delete;
 	RemoteTranscriber &operator=(const RemoteTranscriber &) = delete;
 
-	// Update WebSocket target URL and reconnect
-	void update_url(const std::string &new_url);
+    void update_endpoint(const std::string &url, const std::string &token, bool connect_now = false);
+    void trigger_disconnect(const std::string &status = "Disconnected");
+	void set_auto_connect(bool enable) { m_auto_connect.store(enable); }
+	bool get_auto_connect() const { return m_auto_connect.load(); }
 
 	// Encode PCM audio to Opus and send segment to server
 	void send_audio(const std::vector<float> &pcm_16khz, size_t sentence_id, bool is_final);
 
 	bool is_connected() const { return m_connected.load(); }
-	std::string get_url() const { return m_url; }
+	bool is_connecting() const { return m_connecting.load() || m_retrying.load(); }
+
+	// Server Timestamp & Synchronization getters
+	int get_remaining_seconds() const { return m_remaining_seconds.load(); }
+	int64_t get_expires_at_ms() const { return m_expires_at_ms.load(); }
+	int64_t get_server_offset_ms() const { return m_server_offset_ms.load(); }
+	bool is_credit_exhausted() const { return m_credit_exhausted.load(); }
 
 private:
 	// Manage connection
 	void connect();
+	void close_connection();
 	void schedule_reconnect();
 
 	// Handle WebSocket events
@@ -94,6 +107,7 @@ private:
 
 	// ── WebSocket ──────────────────────────────────────────────────────────────
 	std::string m_url;
+	std::string m_auth_token;
 	bool m_use_tls{false};
 	ResultCallback m_callback;
 	StatusCallback m_status_cb;
@@ -106,8 +120,22 @@ private:
 	websocketpp::connection_hdl m_hdl;
 	std::thread m_io_thread;
 	std::atomic<bool> m_connected{false};
+	std::atomic<bool> m_connecting{false};
 	std::atomic<bool> m_running{true};
+	std::atomic<bool> m_auto_connect{false};
+	std::atomic<bool> m_retrying{false};
+	std::atomic<int>  m_reconnect_attempts{0};
+	static constexpr int MAX_RECONNECT_ATTEMPTS = 15;
 	std::shared_ptr<std::atomic<bool>> m_alive;
+	std::shared_ptr<asio::steady_timer> m_reconnect_timer;
+
+	// ── Server Synchronization & Timestamps ────────────────────────────────────
+	std::atomic<int64_t> m_server_time_ms{0};
+	std::atomic<int64_t> m_session_started_at_ms{0};
+	std::atomic<int64_t> m_expires_at_ms{0};
+	std::atomic<int> m_remaining_seconds{0};
+	std::atomic<int64_t> m_server_offset_ms{0};
+	std::atomic<bool> m_credit_exhausted{false};
 
 	// ── Opus ───────────────────────────────────────────────────────────────────
 	OpusEncoder *m_encoder{nullptr};

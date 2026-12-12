@@ -162,6 +162,9 @@ void SubtitleAnimator::trigger_auto_clear()
 			m_committed_prefix.clear();
 			m_target_confirmed_string = "";
 			m_target_partial_string = "";
+			// Actualizar timestamp para evitar que el siguiente ciclo (50ms después)
+			// vea el mismo elapsed y vuelva a limpiar texto recién recibido.
+			m_last_update_time = std::chrono::steady_clock::now();
 			m_cv.notify_one();
 		}
 	}
@@ -232,6 +235,14 @@ void SubtitleAnimator::update_text(const std::string &text, bool is_final,
 	}
 
 	if (is_final) {
+		std::string final_text = text;
+		if (final_text.empty()) {
+			auto it = m_active_partial.find(sentence_id);
+			if (it != m_active_partial.end()) {
+				final_text = it->second;
+			}
+		}
+
 		// Clear completed partial entries
 		for (auto it = m_active_partial.begin(); it != m_active_partial.end(); ) {
 			if (it->first <= sentence_id)
@@ -249,13 +260,13 @@ void SubtitleAnimator::update_text(const std::string &text, bool is_final,
 		}
 
 		// Split finalized sentence into individual visual lines and push into FIFO line queue
-		if (!text.empty()) {
+		if (!final_text.empty()) {
 			float avg_char_width = (float)m_font_size * 0.50f;
 			if (avg_char_width <= 0.0f) avg_char_width = 22.5f;
 			int chars_per_line = (int)((float)m_custom_width / avg_char_width);
 			if (chars_per_line < 10) chars_per_line = 38;
 
-			std::vector<std::string> new_lines = split_text_into_lines(text, chars_per_line);
+			std::vector<std::string> new_lines = split_text_into_lines(final_text, chars_per_line);
 			for (const auto &line : new_lines) {
 				if (!line.empty()) {
 					m_confirmed_lines.push_back(line);
@@ -266,34 +277,12 @@ void SubtitleAnimator::update_text(const std::string &text, bool is_final,
 		}
 		m_last_final_time = std::chrono::steady_clock::now();
 	} else {
-		// Update active partial entry with committed prefix logic
+		// Update active partial entry without suppression to prevent display freezing
 		if (text.empty()) {
 			m_active_partial.erase(sentence_id);
 			m_committed_prefix.erase(sentence_id);
 		} else {
-			auto cp_it = m_committed_prefix.find(sentence_id);
-			if (cp_it != m_committed_prefix.end() && !cp_it->second.empty()) {
-				const std::string &committed = cp_it->second;
-				// Check if new text starts with the committed prefix
-				if (text.size() >= committed.size() &&
-				    text.compare(0, committed.size(), committed) == 0) {
-					// Text grew naturally — accept and extend prefix
-					m_committed_prefix[sentence_id] = text;
-				} else if (text.size() > committed.size()) {
-					// Text is longer but start changed — accept the
-					// correction (AI refined the translation)
-					m_committed_prefix[sentence_id] = text;
-				} else {
-					// Text is shorter or same length with different start.
-					// Suppress this update — wait for final to correct.
-					rebuild_target_strings();
-					m_cv.notify_one();
-					return;
-				}
-			} else {
-				// First partial for this sentence_id
-				m_committed_prefix[sentence_id] = text;
-			}
+			m_committed_prefix[sentence_id] = text;
 			m_active_partial[sentence_id] = text;
 		}
 

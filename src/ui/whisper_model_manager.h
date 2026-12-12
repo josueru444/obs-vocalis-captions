@@ -2,23 +2,24 @@
 
 #include <QObject>
 #include <QString>
-#include <vector>
-#include <thread>
 #include <atomic>
-#include <mutex>
+#include <thread>
+#include <vector>
 
 struct WhisperModelInfo {
-    QString id;
     QString name;
     QString fileName;
     QString sizeStr;
-    QString url;
-    QString category;
-    bool isDownloaded{false};
-    bool isDownloading{false};
-    int progressPercent{0};
-    qint64 bytesReceived{0};
-    qint64 bytesTotal{0};
+    qint64 bytes;
+    const char *sha256;
+};
+
+struct WhisperDownload {
+    QString fileName;
+    qint64 received{0};
+    qint64 total{0};
+
+    QString statusText() const;
 };
 
 class WhisperModelManager : public QObject {
@@ -27,33 +28,32 @@ class WhisperModelManager : public QObject {
 public:
     static WhisperModelManager &instance();
 
-    QString getModelsDirectory() const;
-    const std::vector<WhisperModelInfo> &getModels() const;
-    WhisperModelInfo getModelInfo(const QString &fileName) const;
-    bool isModelDownloaded(const QString &fileName) const;
-    QString getModelPath(const QString &fileName) const;
+    static const std::vector<WhisperModelInfo> &getModels();
+    static QString modelPath(const QString &fileName);
+    static bool canDeleteModel(const QString &fileName);
 
-    void refreshModelStatuses();
+    const WhisperDownload &download() const { return m_download; }
+    QString failedModel() const { return m_failedModel; }
+    bool cancelRequested() const { return m_cancelRequested.load(); }
+
     bool startDownload(const QString &fileName);
-    void cancelDownload(const QString &fileName);
+    void cancelDownload();
     bool deleteModel(const QString &fileName);
+    void shutdown();
 
 signals:
-    void modelListChanged();
-    void downloadProgress(const QString &fileName, qint64 bytesReceived, qint64 bytesTotal, int percent);
-    void downloadFinished(const QString &fileName, bool success, const QString &errorMsg);
+    void modelsChanged(const QString &fileName);
+    void downloadChanged();
 
 private:
     explicit WhisperModelManager(QObject *parent = nullptr);
     ~WhisperModelManager() override;
 
-    void initCatalog();
-    void downloadWorker(const QString &fileName, const QString &url, const QString &finalPath, const QString &tempPath);
+    void downloadWorker(const WhisperModelInfo &model);
+    static QString removablePath(const QString &fileName);
 
-    std::vector<WhisperModelInfo> m_models;
+    WhisperDownload m_download;
+    QString m_failedModel;
     std::thread m_downloadThread;
     std::atomic<bool> m_cancelRequested{false};
-    std::atomic<bool> m_isDownloading{false};
-    QString m_currentDownloadingFile;
-    std::mutex m_mutex;
 };

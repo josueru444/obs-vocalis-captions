@@ -198,7 +198,13 @@ ${_usage_host:-}"
           -DQT_VERSION=${QT_VERSION:-6}
           -DCMAKE_BUILD_TYPE=${config}
           -DCMAKE_INSTALL_PREFIX=/usr
+          -DVOCALIS_BUILD_TESTS=ON
         )
+        # URLs de produccion via Secrets/env (defaults seguros a localhost en CMakeLists).
+        if (( ${+VOCALIS_PROD_WS_URL} )) cmake_args+=(-DVOCALIS_DEFAULT_WS_URL=${VOCALIS_PROD_WS_URL})
+        if (( ${+VOCALIS_PROD_API_URL} )) cmake_args+=(-DVOCALIS_DEFAULT_API_URL=${VOCALIS_PROD_API_URL})
+        if (( ${+VOCALIS_PAIRING_WEB_URL} )) cmake_args+=(-DVOCALIS_PAIRING_WEB_URL=${VOCALIS_PAIRING_WEB_URL})
+        if (( ${+VOCALIS_DASHBOARD_URL} )) cmake_args+=(-DVOCALIS_DEFAULT_DASHBOARD_URL=${VOCALIS_DASHBOARD_URL})
 
         local cmake_version
         read -r _ _ cmake_version <<< "$(cmake --version)"
@@ -220,6 +226,9 @@ ${_usage_host:-}"
 
     log_group "Building ${product_name}..."
     cmake ${cmake_build_args}
+
+    log_group "Running unit tests..."
+    QT_QPA_PLATFORM=offscreen ctest --test-dir build_${target##*-} --output-on-failure
   }
 
   log_group "Installing ${product_name}..."
