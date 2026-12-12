@@ -1,4 +1,5 @@
 #include "ai_subtitle_source.h"
+#include <obs-module.h>
 #include <stdlib.h>
 #include <string.h>
 #include <string>
@@ -1032,7 +1033,7 @@ extern "C" struct obs_source_info get_my_font_info()
 	info.icon_type = OBS_ICON_TYPE_TEXT;
 
 	info.get_name = [](void *) {
-		return "vocalis-captions";
+		return obs_module_text("Captions");
 	};
 
 	info.create = my_font_create;

@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaType>
 #include <QPixmap>
 #include <QPainter>
 #include <QPainterPath>
@@ -28,7 +29,7 @@ struct VocalisSession {
     QString streamerKey;
     double creditBalance = 0.0;
     QString operatingMode = "vocalis"; // "vocalis", "local", "custom"
-    
+
     // Connected accounts (e.g. Twitch)
     bool twitchConnected = false;
     QString twitchChannelId;
@@ -41,6 +42,8 @@ struct VocalisSession {
     QString customWsUrl;
     QString customWsToken;
 };
+
+Q_DECLARE_METATYPE(VocalisSession)
 
 class VocalisSessionManager {
 public:
@@ -209,6 +212,8 @@ public:
         QJsonDocument doc(obj);
         file.write(doc.toJson(QJsonDocument::Indented));
         file.close();
+        QFile::setPermissions(path,
+                              QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         return true;
     }
 

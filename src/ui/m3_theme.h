@@ -4,549 +4,648 @@
 
 namespace M3Theme {
 
-    // ── M3 Dark Color Palette Tokens ─────────────────────────────────────────
-    inline const QString ColorSurface             = "#121318";
-    inline const QString ColorSurfaceLowest       = "#0d0e13";
-    inline const QString ColorSurfaceLow          = "#1a1b20";
-    inline const QString ColorSurfaceContainer    = "#1e1f25";
-    inline const QString ColorSurfaceHigh         = "#292a30";
-    inline const QString ColorSurfaceHighest      = "#33353b";
+// ── Material Design 3 dark palette ──────────────────────────────────────────
+inline const QString ColorSurface = "#121318";
+inline const QString ColorSurfaceLowest = "#0D0E13";
+inline const QString ColorSurfaceLow = "#1A1B20";
+inline const QString ColorSurfaceContainer = "#1E1F25";
+inline const QString ColorSurfaceHigh = "#292A30";
+inline const QString ColorSurfaceHighest = "#33353B";
 
-    inline const QString ColorOnSurface           = "#e2e2e9";
-    inline const QString ColorOnSurfaceVariant    = "#c4c6d0";
-    inline const QString ColorOutline             = "#8e9099";
-    inline const QString ColorOutlineVariant      = "#44474f";
+inline const QString ColorOnSurface = "#E2E2E9";
+inline const QString ColorOnSurfaceVariant = "#C4C6D0";
+inline const QString ColorOutline = "#8E9099";
+inline const QString ColorOutlineVariant = "#44474F";
 
-    inline const QString ColorPrimary             = "#a8c7fa";
-    inline const QString ColorOnPrimary           = "#042f65";
-    inline const QString ColorPrimaryContainer    = "#1b4485";
-    inline const QString ColorOnPrimaryContainer  = "#d3e3fd";
+inline const QString ColorPrimary = "#A8C7FA";
+inline const QString ColorOnPrimary = "#042F65";
+inline const QString ColorPrimaryContainer = "#1B4485";
+inline const QString ColorOnPrimaryContainer = "#D3E3FD";
+inline const QString ColorPrimaryHover = "#BDD3FB";
+inline const QString ColorPrimaryPressed = "#8FB8F8";
 
-    inline const QString ColorSecondary           = "#bcc7db";
-    inline const QString ColorSecondaryContainer  = "#334b6b";
-    inline const QString ColorOnSecondaryContainer= "#cee5ff";
+inline const QString ColorSecondary = "#BCC7DB";
+inline const QString ColorOnSecondary = "#253141";
+inline const QString ColorSecondaryContainer = "#334B6B";
+inline const QString ColorOnSecondaryContainer = "#CEE5FF";
+inline const QString ColorSecondaryContainerHover = "#3E5778";
+inline const QString ColorSecondaryContainerPressed = "#2A3F5A";
 
-    inline const QString ColorTertiary            = "#d0bcff";
-    inline const QString ColorTertiaryContainer   = "#4f378b";
-    inline const QString ColorOnTertiaryContainer = "#eaddff";
+inline const QString ColorTertiary = "#D0BCFF";
+inline const QString ColorOnTertiary = "#381E72";
+inline const QString ColorTertiaryContainer = "#4F378B";
+inline const QString ColorOnTertiaryContainer = "#EADDFF";
 
-    inline const QString ColorError               = "#ffb4ab";
-    inline const QString ColorErrorContainer      = "#93000a";
-    inline const QString ColorOnErrorContainer    = "#ffdad6";
+inline const QString ColorError = "#FFB4AB";
+inline const QString ColorOnError = "#690005";
+inline const QString ColorErrorContainer = "#93000A";
+inline const QString ColorOnErrorContainer = "#FFDAD6";
 
-    inline const QString ColorSuccess             = "#4ade80";
-    inline const QString ColorSuccessContainer    = "rgba(74, 222, 128, 0.15)";
-    inline const QString ColorSuccessBorder       = "rgba(74, 222, 128, 0.3)";
+inline const QString ColorSuccess = "#4ADE80";
+inline const QString ColorSuccessContainer = "rgba(74, 222, 128, 0.15)";
+inline const QString ColorSuccessBorder = "rgba(74, 222, 128, 0.30)";
 
-    inline const QString ColorWarning             = "#fbbf24";
-    inline const QString ColorWarningContainer    = "rgba(251, 191, 36, 0.15)";
-    inline const QString ColorWarningBorder       = "rgba(251, 191, 36, 0.35)";
+inline const QString ColorWarning = "#FBBF24";
+inline const QString ColorWarningContainer = "rgba(251, 191, 36, 0.15)";
+inline const QString ColorWarningBorder = "rgba(251, 191, 36, 0.35)";
 
-    // ── Card & Container Styles ──────────────────────────────────────────────
-    inline QString styleCard()
-    {
-        return QString(
-            "QFrame#m3Card {"
-            "  background-color: %1;"
-            "  border: 1px solid %2;"
-            "  border-radius: 14px;"
-            "}"
-        ).arg(ColorSurfaceContainer, ColorOutlineVariant);
-    }
+// Twitch brand accents (purple section)
+inline const QString ColorTwitch = "#9146FF";
+inline const QString ColorTwitchLight = "#BF94FF";
+inline const QString ColorTwitchHover = "#A970FF";
+inline const QString ColorTwitchPressed = "#7C3AED";
+inline const QString ColorTwitchSurface = "#1A162B";
+inline const QString ColorTwitchSurfaceHigh = "#241A38";
+inline const QString ColorTwitchOutline = "#4A2F72";
+inline const QString ColorTwitchOnSurface = "#F1E9FF";
+inline const QString ColorTwitchOnSurfaceVariant = "#CDB9F2";
 
-    inline QString styleElevatedCard()
-    {
-        return QString(
-            "QFrame#m3ElevatedCard {"
-            "  background-color: %1;"
-            "  border: 1px solid %2;"
-            "  border-radius: 14px;"
-            "}"
-        ).arg(ColorSurfaceHigh, ColorOutlineVariant);
-    }
-
-    inline QString styleTwitchCard()
-    {
-        return QString(
-            "QFrame#m3TwitchCard {"
-            "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1a162b, stop:1 #13101e);"
-            "  border: 1px solid #4a2f72;"
-            "  border-radius: 14px;"
-            "}"
-        );
-    }
-
-    inline QString styleCardTitle()
-    {
-        return QString(
-            "font-size: 8.5pt;"
-            "font-weight: 600;"
-            "color: %1;"
-            "letter-spacing: 0.2px;"
-        ).arg(ColorOnSurface);
-    }
-
-    inline QString styleFieldLabel()
-    {
-        return QString(
-            "font-size: 7.5pt;"
-            "font-weight: 500;"
-            "color: %1;"
-        ).arg(ColorOnSurfaceVariant);
-    }
-
-    inline QString styleWarningBanner()
-    {
-        return QString(
-            "background-color: rgba(251, 191, 36, 0.12);"
-            "border-left: 3px solid %1;"
-            "border-radius: 6px;"
-            "padding: 6px 10px;"
-            "color: #fde68a;"
-            "font-size: 7.5pt;"
-            "font-weight: 500;"
-        ).arg(ColorWarning);
-    }
-
-    // ── Dock Stylesheet ───────────────────────────────────────────────────────
-    inline QString getDockStylesheet()
-    {
-        return QString(
-            "QWidget#dockContainer {"
-            "  background-color: #101218;"
-            "  color: #e2e2e9;"
-            "}"
-            "QFrame.dockCard {"
-            "  background-color: #1a1d26;"
-            "  border: 1px solid rgba(255, 255, 255, 0.08);"
-            "  border-radius: 8px;"
-            "}"
-            "QFrame.dockSubPanel {"
-            "  background-color: rgba(0, 0, 0, 0.25);"
-            "  border: 1px solid rgba(255, 255, 255, 0.05);"
-            "  border-radius: 6px;"
-            "}"
-            "QLabel.dockCardTitle {"
-            "  font-size: 8pt;"
-            "  font-weight: 700;"
-            "  color: #f1f5f9;"
-            "  letter-spacing: 0.5px;"
-            "}"
-            "QLabel.dockFieldLabel {"
-            "  font-size: 7.5pt;"
-            "  font-weight: 500;"
-            "  color: #cbd5e1;"
-            "}"
-            "QComboBox {"
-            "  background-color: #242834;"
-            "  color: #ffffff;"
-            "  border: 1px solid rgba(255, 255, 255, 0.12);"
-            "  border-radius: 5px;"
-            "  padding: 4px 8px;"
-            "  font-size: 8pt;"
-            "  min-height: 22px;"
-            "}"
-            "QComboBox:hover {"
-            "  border-color: rgba(255, 255, 255, 0.22);"
-            "  background-color: #2c3140;"
-            "}"
-            "QComboBox:focus {"
-            "  border: 1px solid #3b82f6;"
-            "  background-color: #2c3140;"
-            "}"
-            "QComboBox::drop-down {"
-            "  subcontrol-origin: padding;"
-            "  subcontrol-position: top right;"
-            "  width: 18px;"
-            "  border-left: none;"
-            "}"
-            "QComboBox QAbstractItemView {"
-            "  background-color: #242834;"
-            "  color: #ffffff;"
-            "  border: 1px solid rgba(255, 255, 255, 0.15);"
-            "  border-radius: 5px;"
-            "  selection-background-color: #3b82f6;"
-            "  selection-color: #ffffff;"
-            "  padding: 2px;"
-            "  outline: none;"
-            "}"
-            "QLineEdit {"
-            "  background-color: #242834;"
-            "  color: #ffffff;"
-            "  border: 1px solid rgba(255, 255, 255, 0.12);"
-            "  border-radius: 5px;"
-            "  padding: 4px 8px;"
-            "  font-size: 8pt;"
-            "  min-height: 22px;"
-            "}"
-            "QLineEdit:hover {"
-            "  border-color: rgba(255, 255, 255, 0.22);"
-            "}"
-            "QLineEdit:focus {"
-            "  border: 1px solid #3b82f6;"
-            "  background-color: #2c3140;"
-            "}"
-            "QSpinBox {"
-            "  background-color: #242834;"
-            "  color: #ffffff;"
-            "  border: 1px solid rgba(255, 255, 255, 0.12);"
-            "  border-radius: 5px;"
-            "  padding: 2px 6px;"
-            "  font-size: 8pt;"
-            "}"
-            "QSpinBox:hover {"
-            "  border-color: rgba(255, 255, 255, 0.22);"
-            "}"
-            "QSpinBox:focus {"
-            "  border: 1px solid #3b82f6;"
-            "}"
-            "QCheckBox {"
-            "  color: #cbd5e1;"
-            "  font-size: 7.5pt;"
-            "  font-weight: 500;"
-            "  spacing: 6px;"
-            "}"
-            "QCheckBox::indicator {"
-            "  width: 14px;"
-            "  height: 14px;"
-            "  border-radius: 3px;"
-            "  border: 1px solid rgba(255, 255, 255, 0.20);"
-            "  background-color: #242834;"
-            "}"
-            "QCheckBox::indicator:hover {"
-            "  border-color: #60a5fa;"
-            "  background-color: rgba(96, 165, 250, 0.08);"
-            "}"
-            "QCheckBox::indicator:checked {"
-            "  background-color: #3b82f6;"
-            "  border-color: #3b82f6;"
-            "}"
-            "QScrollBar:vertical {"
-            "  border: none;"
-            "  background: transparent;"
-            "  width: 4px;"
-            "  margin: 0;"
-            "}"
-            "QScrollBar::handle:vertical {"
-            "  background: rgba(255, 255, 255, 0.15);"
-            "  min-height: 20px;"
-            "  border-radius: 2px;"
-            "}"
-            "QScrollBar::handle:vertical:hover {"
-            "  background: rgba(255, 255, 255, 0.25);"
-            "}"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
-            "  height: 0px;"
-            "}"
-            "QPushButton#btnIconRefresh {"
-            "  background-color: transparent;"
-            "  border: none;"
-            "  border-radius: 3px;"
-            "}"
-            "QPushButton#btnIconRefresh:hover {"
-            "  background-color: rgba(255, 255, 255, 0.08);"
-            "}"
-        );
-    }
-
-    // ── Dialog Stylesheet ─────────────────────────────────────────────────────
-    inline QString getDialogStylesheet()
-    {
-        return QString(
-            "QDialog {"
-            "  background-color: %1;"
-            "  color: %2;"
-            "}"
-            "QTabWidget::pane {"
-            "  border: 1px solid %4;"
-            "  border-radius: 12px;"
-            "  background-color: %3;"
-            "  top: -1px;"
-            "  padding: 12px;"
-            "}"
-            "QTabBar::tab {"
-            "  background: transparent;"
-            "  color: %5;"
-            "  font-size: 8pt;"
-            "  font-weight: 600;"
-            "  padding: 8px 16px;"
-            "  border-top-left-radius: 8px;"
-            "  border-top-right-radius: 8px;"
-            "  margin-right: 4px;"
-            "}"
-            "QTabBar::tab:hover {"
-            "  color: %2;"
-            "  background: rgba(226, 226, 233, 0.06);"
-            "}"
-            "QTabBar::tab:selected {"
-            "  color: %6;"
-            "  border-bottom: 2.5px solid %6;"
-            "  background: %3;"
-            "}"
-            "QGroupBox {"
-            "  background-color: %7;"
-            "  border: 1px solid %4;"
-            "  border-radius: 10px;"
-            "  margin-top: 16px;"
-            "  padding: 12px 10px 10px 10px;"
-            "  font-weight: 700;"
-            "}"
-            "QGroupBox::title {"
-            "  subcontrol-origin: margin;"
-            "  subcontrol-position: top left;"
-            "  left: 10px;"
-            "  top: 1px;"
-            "  padding: 0 4px;"
-            "  color: %5;"
-            "  font-size: 7.5pt;"
-            "  font-weight: 700;"
-            "  letter-spacing: 0.8px;"
-            "  background-color: transparent;"
-            "}"
-            "QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {"
-            "  background-color: %8;"
-            "  color: %2;"
-            "  border: 1px solid %4;"
-            "  border-radius: 8px;"
-            "  padding: 5px 10px;"
-            "  font-size: 8pt;"
-            "  min-height: 22px;"
-            "}"
-            "QComboBox:hover, QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover {"
-            "  border-color: %9;"
-            "}"
-            "QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {"
-            "  border: 1.5px solid %6;"
-            "}"
-            "QComboBox QAbstractItemView {"
-            "  background-color: %7;"
-            "  color: %2;"
-            "  border: 1px solid %4;"
-            "  border-radius: 8px;"
-            "  selection-background-color: %10;"
-            "  selection-color: %11;"
-            "  padding: 4px;"
-            "}"
-            "QCheckBox {"
-            "  color: %5;"
-            "  font-size: 8pt;"
-            "  font-weight: 500;"
-            "  spacing: 8px;"
-            "}"
-            "QCheckBox::indicator {"
-            "  width: 16px;"
-            "  height: 16px;"
-            "  border-radius: 4px;"
-            "  border: 1.5px solid %9;"
-            "  background-color: %8;"
-            "}"
-            "QCheckBox::indicator:hover {"
-            "  border-color: %6;"
-            "}"
-            "QCheckBox::indicator:checked {"
-            "  background-color: %6;"
-            "  border-color: %6;"
-            "}"
-        ).arg(
-            ColorSurface,           // %1
-            ColorOnSurface,         // %2
-            ColorSurfaceContainer,  // %3
-            ColorOutlineVariant,    // %4
-            ColorOnSurfaceVariant,  // %5
-            ColorPrimary,           // %6
-            ColorSurfaceHigh,       // %7
-            ColorSurfaceLowest,     // %8
-            ColorOutline,           // %9
-            ColorSecondaryContainer,// %10
-            ColorOnSecondaryContainer // %11
-        );
-    }
-
-    // ── M3 Button Styles (True Full-Pill) ────────────────────────────────────
-    inline QString styleFilledButton(const QString &bgColor = ColorPrimary, const QString &fgColor = ColorOnPrimary)
-    {
-        return QString(
-            "QPushButton {"
-            "  background-color: %1;"
-            "  color: %2;"
-            "  border: none;"
-            "  border-radius: 17px;"
-            "  padding: 6px 18px;"
-            "  font-weight: 600;"
-            "  font-size: 8pt;"
-            "  min-height: 20px;"
-            "}"
-            "QPushButton:hover {"
-            "  background-color: rgba(168, 199, 250, 0.9);"
-            "}"
-            "QPushButton:pressed {"
-            "  background-color: #8ab4f8;"
-            "}"
-            "QPushButton:disabled {"
-            "  background-color: rgba(226, 226, 233, 0.12);"
-            "  color: rgba(226, 226, 233, 0.38);"
-            "  border: none;"
-            "}"
-        ).arg(bgColor, fgColor);
-    }
-
-    inline QString styleTonalButton(const QString &bgColor = ColorSecondaryContainer, const QString &fgColor = ColorOnSecondaryContainer)
-    {
-        return QString(
-            "QPushButton {"
-            "  background-color: %1;"
-            "  color: %2;"
-            "  border: none;"
-            "  border-radius: 17px;"
-            "  padding: 6px 16px;"
-            "  font-weight: 600;"
-            "  font-size: 8pt;"
-            "  min-height: 20px;"
-            "}"
-            "QPushButton:hover {"
-            "  background-color: %3;"
-            "  color: #ffffff;"
-            "}"
-            "QPushButton:pressed {"
-            "  background-color: %4;"
-            "}"
-            "QPushButton:disabled {"
-            "  background-color: rgba(226, 226, 233, 0.08);"
-            "  color: rgba(226, 226, 233, 0.3);"
-            "}"
-        ).arg(bgColor, fgColor, ColorSurfaceHighest, ColorOutlineVariant);
-    }
-
-    inline QString styleOutlinedButton(int radius = 17)
-    {
-        return QString(
-            "QPushButton {"
-            "  background-color: transparent;"
-            "  color: %1;"
-            "  border: 1px solid %2;"
-            "  border-radius: %3px;"
-            "  padding: 6px 16px;"
-            "  font-weight: 600;"
-            "  font-size: 8pt;"
-            "  min-height: 20px;"
-            "}"
-            "QPushButton:hover {"
-            "  background-color: rgba(226, 226, 233, 0.08);"
-            "  border-color: %4;"
-            "  color: #ffffff;"
-            "}"
-            "QPushButton:pressed {"
-            "  background-color: rgba(226, 226, 233, 0.14);"
-            "}"
-            "QPushButton:disabled {"
-            "  border-color: rgba(68, 71, 79, 0.5);"
-            "  color: rgba(226, 226, 233, 0.3);"
-            "}"
-        ).arg(ColorOnSurface, ColorOutlineVariant).arg(radius).arg(ColorOutline);
-    }
-
-    inline QString styleDangerButton(int radius = 17)
-    {
-        return QString(
-            "QPushButton {"
-            "  background-color: %1;"
-            "  color: %2;"
-            "  border: none;"
-            "  border-radius: %3px;"
-            "  padding: 6px 16px;"
-            "  font-weight: 600;"
-            "  font-size: 8pt;"
-            "  min-height: 20px;"
-            "}"
-            "QPushButton:hover {"
-            "  background-color: #b3261e;"
-            "  color: #ffffff;"
-            "}"
-            "QPushButton:pressed {"
-            "  background-color: #8c1d18;"
-            "}"
-            "QPushButton:disabled {"
-            "  background-color: rgba(147, 0, 10, 0.3);"
-            "  color: rgba(255, 218, 214, 0.4);"
-            "}"
-        ).arg(ColorErrorContainer, ColorOnErrorContainer).arg(radius);
-    }
-
-    inline QString styleIconButton(int size = 32)
-    {
-        int radius = size / 2;
-        return QString(
-            "QPushButton {"
-            "  background-color: %1;"
-            "  border: 1px solid %2;"
-            "  border-radius: %3px;"
-            "  min-width: %4px;"
-            "  max-width: %4px;"
-            "  min-height: %4px;"
-            "  max-height: %4px;"
-            "}"
-            "QPushButton:hover {"
-            "  background-color: %5;"
-            "  border-color: %6;"
-            "}"
-            "QPushButton:pressed {"
-            "  background-color: %7;"
-            "}"
-        ).arg(ColorSurfaceLow, ColorOutlineVariant).arg(radius).arg(size).arg(ColorSurfaceHigh, ColorOutline, ColorSurfaceHighest);
-    }
-
-    // ── Status Pill Badge Style (M3 Assist/Filter Chip) ──────────────────────
-    inline QString styleBadge(const QString &fgColor, const QString &bgContainer, const QString &borderColor)
-    {
-        return QString(
-            "font-size: 7.5pt;"
-            "font-weight: 600;"
-            "color: %1;"
-            "background-color: %2;"
-            "border: 1px solid %3;"
-            "border-radius: 12px;"
-            "padding: 3px 10px;"
-        ).arg(fgColor, bgContainer, borderColor);
-    }
-
-    inline QString styleBadgeIdle()
-    {
-        return styleBadge(ColorOnSurfaceVariant, "rgba(196, 198, 208, 0.12)", "rgba(196, 198, 208, 0.25)");
-    }
-
-    inline QString styleBadgeSpeaking()
-    {
-        return styleBadge(ColorSuccess, ColorSuccessContainer, ColorSuccessBorder);
-    }
-
-    inline QString styleBadgeMuted()
-    {
-        return styleBadge(ColorWarning, ColorWarningContainer, ColorWarningBorder);
-    }
-
-    inline QString styleBadgePaused()
-    {
-        return styleBadge(ColorError, "rgba(255, 180, 171, 0.18)", "rgba(255, 180, 171, 0.35)");
-    }
-
-    inline QString styleBadgeConnected()
-    {
-        return styleBadge(ColorSuccess, ColorSuccessContainer, ColorSuccessBorder);
-    }
-
-    inline QString styleBadgeConnecting()
-    {
-        return styleBadge(ColorWarning, ColorWarningContainer, ColorWarningBorder);
-    }
-
-    inline QString styleBadgeDisconnected()
-    {
-        return styleBadge(ColorError, "rgba(147, 0, 10, 0.28)", "rgba(255, 180, 171, 0.35)");
-    }
-
-    // Backward compatibility helper
-    inline QString styleTwitchGroup()
-    {
-        return styleTwitchCard();
-    }
+inline QString applyPalette(QString css)
+{
+    css.replace("@{surface}", ColorSurface);
+    css.replace("@{surfaceLowest}", ColorSurfaceLowest);
+    css.replace("@{surfaceLow}", ColorSurfaceLow);
+    css.replace("@{surfaceContainer}", ColorSurfaceContainer);
+    css.replace("@{surfaceHigh}", ColorSurfaceHigh);
+    css.replace("@{surfaceHighest}", ColorSurfaceHighest);
+    css.replace("@{onSurfaceVariant}", ColorOnSurfaceVariant);
+    css.replace("@{onSurface}", ColorOnSurface);
+    css.replace("@{outlineVariant}", ColorOutlineVariant);
+    css.replace("@{outline}", ColorOutline);
+    css.replace("@{onPrimaryContainer}", ColorOnPrimaryContainer);
+    css.replace("@{primaryContainer}", ColorPrimaryContainer);
+    css.replace("@{primaryHover}", ColorPrimaryHover);
+    css.replace("@{primaryPressed}", ColorPrimaryPressed);
+    css.replace("@{onPrimary}", ColorOnPrimary);
+    css.replace("@{primary}", ColorPrimary);
+    css.replace("@{onSecondaryContainer}", ColorOnSecondaryContainer);
+    css.replace("@{secondaryContainerHover}", ColorSecondaryContainerHover);
+    css.replace("@{secondaryContainerPressed}", ColorSecondaryContainerPressed);
+    css.replace("@{secondaryContainer}", ColorSecondaryContainer);
+    css.replace("@{onTertiaryContainer}", ColorOnTertiaryContainer);
+    css.replace("@{tertiaryContainer}", ColorTertiaryContainer);
+    css.replace("@{tertiary}", ColorTertiary);
+    css.replace("@{onErrorContainer}", ColorOnErrorContainer);
+    css.replace("@{errorContainer}", ColorErrorContainer);
+    css.replace("@{onError}", ColorOnError);
+    css.replace("@{error}", ColorError);
+    css.replace("@{warningBorder}", ColorWarningBorder);
+    css.replace("@{warningContainer}", ColorWarningContainer);
+    css.replace("@{warning}", ColorWarning);
+    css.replace("@{twitchOnSurfaceVariant}", ColorTwitchOnSurfaceVariant);
+    css.replace("@{twitchOnSurface}", ColorTwitchOnSurface);
+    css.replace("@{twitchSurfaceHigh}", ColorTwitchSurfaceHigh);
+    css.replace("@{twitchSurface}", ColorTwitchSurface);
+    css.replace("@{twitchOutline}", ColorTwitchOutline);
+    css.replace("@{twitchHover}", ColorTwitchHover);
+    css.replace("@{twitchPressed}", ColorTwitchPressed);
+    css.replace("@{twitchLight}", ColorTwitchLight);
+    css.replace("@{twitch}", ColorTwitch);
+    return css;
 }
+
+// ── Shared widget stylesheet (dock + settings dialog) ───────────────────────
+inline QString controlsStylesheet()
+{
+    return applyPalette(QStringLiteral(R"(
+        QWidget#vocalisDockRoot, QWidget#vocalisDock, QDialog#vocalisSettings {
+            background-color: @{surface};
+            color: @{onSurface};
+        }
+        QWidget#vocalisDock, QDialog#vocalisSettings {
+            font-size: 9pt;
+        }
+        QLabel {
+            color: @{onSurface};
+        }
+        QLabel#secondary {
+            color: @{onSurfaceVariant};
+        }
+        QLabel#error {
+            color: @{error};
+        }
+        QLabel#warningBanner {
+            color: @{warning};
+            background-color: @{warningContainer};
+            border: 1px solid @{warningBorder};
+            border-radius: 10px;
+            padding: 7px 10px;
+        }
+        QLabel#emptyState {
+            color: @{onSurfaceVariant};
+            background-color: @{surfaceLow};
+            border: 1px dashed @{outline};
+            border-radius: 12px;
+            padding: 14px 12px;
+        }
+        QWidget#statusBar {
+            background-color: @{surfaceHigh};
+            border: 1px solid @{outlineVariant};
+            border-radius: 12px;
+        }
+        QWidget#statusBar QLabel {
+            font-weight: 600;
+        }
+        QWidget#dockFooter {
+            background-color: @{surfaceLow};
+            border: 1px solid @{outlineVariant};
+            border-radius: 12px;
+        }
+        QLabel#accountName {
+            color: @{onSurface};
+            font-weight: 600;
+        }
+        QGroupBox {
+            background-color: @{surfaceLow};
+            border: 1px solid @{outlineVariant};
+            border-radius: 12px;
+            margin-top: 14px;
+            padding: 14px 10px 10px 10px;
+            font-weight: 600;
+        }
+        QGroupBox::title {
+            subcontrol-origin: margin;
+            subcontrol-position: top left;
+            left: 12px;
+            top: 1px;
+            padding: 0 4px;
+            color: @{onSurface};
+            font-weight: 600;
+        }
+        QGroupBox QLabel, QGroupBox QCheckBox, QGroupBox QComboBox {
+            font-weight: 400;
+        }
+        QGroupBox#twitchSection {
+            background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                        stop:0 @{twitchSurfaceHigh}, stop:1 @{twitchSurface});
+            border: 1px solid @{twitchOutline};
+            border-left: 3px solid @{twitch};
+        }
+        QGroupBox#twitchSection::title {
+            color: @{twitchLight};
+        }
+        QWidget#twitchPage {
+            background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                                        stop:0 @{twitchSurfaceHigh}, stop:1 @{twitchSurface});
+            border-radius: 12px;
+        }
+        QLabel#twitchStatus {
+            color: @{twitchOnSurface};
+            background-color: @{twitchSurfaceHigh};
+            border: 1px solid @{twitchOutline};
+            border-radius: 9px;
+            padding: 3px 8px;
+            font-weight: 600;
+        }
+        QLabel#twitchHint {
+            color: @{twitchOnSurfaceVariant};
+        }
+        QLabel#pairingCode {
+            font-family: monospace;
+            font-size: 16pt;
+            font-weight: 700;
+            color: @{onPrimaryContainer};
+            background-color: @{primaryContainer};
+            border: 1px solid @{primary};
+            border-radius: 12px;
+            padding: 10px;
+        }
+        QLabel#pairingCodeCompact {
+            font-family: monospace;
+            font-size: 11pt;
+            font-weight: 700;
+            color: @{onPrimaryContainer};
+            background-color: @{primaryContainer};
+            border-radius: 8px;
+            padding: 3px 8px;
+        }
+        QScrollArea#dockScroll {
+            background: transparent;
+            border: none;
+        }
+        QScrollArea#dockScroll QWidget#qt_scrollarea_viewport {
+            background-color: @{surface};
+        }
+        QScrollBar:vertical {
+            background: transparent;
+            width: 10px;
+            margin: 2px 0;
+        }
+        QScrollBar::handle:vertical {
+            background: @{outlineVariant};
+            border-radius: 4px;
+            min-height: 30px;
+        }
+        QScrollBar::handle:vertical:hover {
+            background: @{outline};
+        }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+            height: 0;
+        }
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+            background: transparent;
+        }
+        QScrollBar:horizontal {
+            background: transparent;
+            height: 10px;
+            margin: 0 2px;
+        }
+        QScrollBar::handle:horizontal {
+            background: @{outlineVariant};
+            border-radius: 4px;
+            min-width: 30px;
+        }
+        QScrollBar::handle:horizontal:hover {
+            background: @{outline};
+        }
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+            width: 0;
+        }
+        QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+            background: transparent;
+        }
+        QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {
+            color: @{onSurface};
+            background-color: @{surfaceHighest};
+            border: 1px solid @{outlineVariant};
+            border-radius: 8px;
+            padding: 5px 10px;
+            min-height: 24px;
+            selection-background-color: @{primaryContainer};
+            selection-color: @{onPrimaryContainer};
+        }
+        QComboBox:hover, QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover {
+            background-color: @{surfaceHigh};
+            border-color: @{outline};
+        }
+        QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {
+            border: 2px solid @{primary};
+        }
+        QComboBox {
+            padding-right: 30px;
+        }
+        QComboBox::drop-down {
+            subcontrol-origin: padding;
+            subcontrol-position: top right;
+            width: 28px;
+            border-left: 1px solid @{outlineVariant};
+            border-top-right-radius: 8px;
+            border-bottom-right-radius: 8px;
+            background: transparent;
+        }
+        QComboBox::down-arrow, QSpinBox::up-arrow, QSpinBox::down-arrow,
+        QDoubleSpinBox::up-arrow, QDoubleSpinBox::down-arrow {
+            image: none;
+        }
+        QSpinBox::up-button, QDoubleSpinBox::up-button,
+        QSpinBox::down-button, QDoubleSpinBox::down-button {
+            width: 28px;
+            border-left: 1px solid @{outlineVariant};
+            background: transparent;
+        }
+        QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+        QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {
+            background-color: @{surfaceHigh};
+        }
+        QComboBox QAbstractItemView {
+            background-color: @{surfaceHigh};
+            color: @{onSurface};
+            border: 1px solid @{outline};
+            border-radius: 10px;
+            selection-background-color: @{primaryContainer};
+            selection-color: @{onPrimaryContainer};
+            padding: 4px;
+            outline: none;
+        }
+        QComboBox QAbstractItemView::item {
+            min-height: 28px;
+            padding-left: 6px;
+        }
+        QComboBox QAbstractItemView::item:hover:!selected {
+            background-color: @{surfaceHighest};
+        }
+        QComboBox QAbstractItemView::item:selected {
+            background-color: @{primaryContainer};
+            color: @{onPrimaryContainer};
+        }
+        QPushButton, QToolButton {
+            color: @{onSecondaryContainer};
+            background-color: @{secondaryContainer};
+            border: 1px solid transparent;
+            border-radius: 18px;
+            padding: 6px 14px;
+            min-height: 24px;
+            font-weight: 600;
+        }
+        QPushButton:hover, QToolButton:hover {
+            background-color: @{secondaryContainerHover};
+        }
+        QPushButton:pressed, QToolButton:pressed {
+            background-color: @{secondaryContainerPressed};
+        }
+        QPushButton#primary {
+            color: @{onPrimary};
+            background-color: @{primary};
+            padding: 7px 20px;
+            min-height: 26px;
+        }
+        QPushButton#primary:hover {
+            background-color: @{primaryHover};
+        }
+        QPushButton#primary:pressed {
+            background-color: @{primaryPressed};
+        }
+        QPushButton#twitchPrimary {
+            color: #FFFFFF;
+            background-color: @{twitch};
+            padding: 7px 18px;
+        }
+        QPushButton#twitchPrimary:hover {
+            background-color: @{twitchHover};
+        }
+        QPushButton#twitchPrimary:pressed {
+            background-color: @{twitchPressed};
+        }
+        QPushButton#danger {
+            color: @{error};
+            background-color: transparent;
+            border: 1px solid @{outlineVariant};
+        }
+        QPushButton#danger:hover {
+            color: @{onErrorContainer};
+            background-color: @{errorContainer};
+            border-color: transparent;
+        }
+        QPushButton#danger:pressed {
+            background-color: #7A0000;
+        }
+        QPushButton#compact, QToolButton#compact {
+            padding: 4px 10px;
+            min-height: 20px;
+            border-radius: 14px;
+        }
+        QToolButton {
+            background-color: transparent;
+            border: none;
+            border-radius: 16px;
+            padding: 4px;
+        }
+        QToolButton:hover {
+            background-color: @{surfaceHighest};
+        }
+        QToolButton:pressed {
+            background-color: @{surfaceHigh};
+        }
+        QToolButton#advancedSettings {
+            color: @{onSecondaryContainer};
+            background-color: @{secondaryContainer};
+            border: 1px solid transparent;
+            border-radius: 16px;
+            padding: 0;
+            min-width: 30px;
+            max-width: 30px;
+            min-height: 30px;
+            max-height: 30px;
+            font-weight: 600;
+        }
+        QToolButton#advancedSettings:hover {
+            background-color: @{secondaryContainerHover};
+        }
+        QToolButton#advancedSettings:pressed {
+            background-color: @{secondaryContainerPressed};
+        }
+        QToolButton#accountAction, QToolButton#accountActionDanger {
+            background-color: transparent;
+            border: 1px solid transparent;
+            border-radius: 16px;
+            padding: 0;
+            min-width: 30px;
+            max-width: 30px;
+            min-height: 30px;
+            max-height: 30px;
+        }
+        QToolButton#accountAction:hover {
+            background-color: @{surfaceHighest};
+        }
+        QToolButton#accountAction:pressed {
+            background-color: @{surfaceHigh};
+        }
+        QToolButton#accountActionDanger:hover {
+            background-color: @{errorContainer};
+        }
+        QToolButton#accountActionDanger:pressed {
+            background-color: #7A0000;
+        }
+        /* Icon-only buttons are true circles: fixed square size (32px, or
+           28px for #twitchRefresh) with border-radius = half the size, and
+           a transparent background at rest (no square fill behind the icon). */
+        QToolButton#iconButton, QToolButton#twitchRefresh {
+            background-color: transparent;
+            border: none;
+            padding: 0;
+            border-radius: 16px;
+        }
+        QToolButton#twitchRefresh {
+            border-radius: 14px;
+        }
+        QToolButton#iconButton:hover, QToolButton#twitchRefresh:hover {
+            background-color: @{surfaceHighest};
+        }
+        QToolButton#iconButton:pressed, QToolButton#twitchRefresh:pressed {
+            background-color: @{surfaceHigh};
+        }
+        QLabel#langCount {
+            color: @{twitchOnSurface};
+            background-color: @{twitchSurfaceHigh};
+            border-radius: 8px;
+            padding: 2px 7px;
+            font-weight: 600;
+        }
+        QPushButton#selectedLangChip {
+            background-color: @{secondaryContainer};
+            color: @{onSecondaryContainer};
+            border: none;
+            border-radius: 14px;
+            padding: 4px 8px;
+            font-weight: 600;
+        }
+        QPushButton#selectedLangChip:hover {
+            background-color: @{secondaryContainerHover};
+        }
+        QPushButton#voiceLangChip:disabled {
+            background-color: transparent;
+            color: @{onSurfaceVariant};
+            border: 1px dashed @{outlineVariant};
+            border-radius: 14px;
+            padding: 4px 8px;
+            font-weight: 600;
+        }
+        QPushButton#addLangButton {
+            background-color: transparent;
+            color: @{onSurfaceVariant};
+            border: 1px dashed @{outlineVariant};
+            border-radius: 14px;
+            padding: 5px 12px;
+            font-weight: 600;
+        }
+        QPushButton#addLangButton:hover {
+            border-color: @{primary};
+            color: @{primary};
+        }
+        QPushButton#langCatalogButton {
+            background-color: @{surfaceHighest};
+            color: @{onSurface};
+            border: 1px solid transparent;
+            border-radius: 10px;
+            padding: 4px 6px;
+            font-weight: 400;
+        }
+        QPushButton#langCatalogButton:hover {
+            background-color: @{surfaceHigh};
+            border-color: @{primary};
+        }
+        QPushButton#langCatalogButton:checked {
+            background-color: @{primaryContainer};
+            color: @{onPrimaryContainer};
+            border: 1px solid @{primary};
+            font-weight: 600;
+        }
+        QPushButton#langCatalogButton:disabled {
+            background-color: @{surfaceLow};
+            color: @{outline};
+        }
+        /* Dock sections: tighter than the settings dialog so the dock
+           stays compact without scrolling. */
+        QWidget#vocalisDock QGroupBox {
+            margin-top: 10px;
+            padding: 6px 8px 4px 8px;
+        }
+        /* M3 switches need the full 32px track height; the generic checkbox
+           rule below (24px) would clip the pill. */
+        QCheckBox#twitchBroadcast {
+            min-height: 32px;
+        }
+        QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus,
+        QPushButton:focus, QToolButton:focus, QCheckBox:focus {
+            border: 2px solid @{primary};
+        }
+        QPushButton#primary:focus, QPushButton#twitchPrimary:focus {
+            border: 2px solid @{onSurface};
+        }
+        QCheckBox {
+            color: @{onSurface};
+            spacing: 8px;
+            min-height: 24px;
+        }
+        QCheckBox::indicator {
+            width: 18px;
+            height: 18px;
+            border: 2px solid @{outline};
+            border-radius: 4px;
+            background-color: transparent;
+        }
+        QCheckBox::indicator:hover {
+            border-color: @{primary};
+        }
+        QCheckBox::indicator:checked {
+            background-color: @{primary};
+            border-color: @{primary};
+        }
+        QCheckBox::indicator:checked:disabled {
+            background-color: @{outlineVariant};
+            border-color: @{outlineVariant};
+        }
+        QPushButton:disabled, QToolButton:disabled, QComboBox:disabled, QLineEdit:disabled,
+        QSpinBox:disabled, QDoubleSpinBox:disabled {
+            background-color: @{surfaceHigh};
+            color: @{outline};
+            border-color: @{outlineVariant};
+        }
+        QPushButton#primary:disabled, QPushButton#twitchPrimary:disabled,
+        QToolButton#advancedSettings:disabled {
+            background-color: @{surfaceHigh};
+            color: @{outline};
+            border-color: @{outlineVariant};
+        }
+        QCheckBox:disabled, QLabel:disabled {
+            color: @{outline};
+        }
+        QCheckBox::indicator:disabled {
+            border-color: @{outlineVariant};
+            background-color: transparent;
+        }
+        QProgressBar {
+            background-color: @{surfaceHighest};
+            border: none;
+            border-radius: 4px;
+            min-height: 7px;
+            max-height: 7px;
+        }
+        QProgressBar::chunk {
+            background-color: @{primary};
+            border-radius: 4px;
+        }
+        QTabWidget::pane {
+            background-color: @{surfaceLow};
+            border: 1px solid @{outlineVariant};
+            border-radius: 12px;
+            top: -1px;
+        }
+        QTabBar {
+            background: transparent;
+        }
+        QTabBar::tab {
+            background: transparent;
+            color: @{onSurfaceVariant};
+            padding: 8px 11px;
+            margin-right: 2px;
+            border: none;
+            border-bottom: 3px solid transparent;
+            border-top-left-radius: 8px;
+            border-top-right-radius: 8px;
+            font-weight: 600;
+        }
+        QTabBar::tab:hover {
+            color: @{onSurface};
+            background-color: @{surfaceHigh};
+        }
+        QTabBar::tab:selected {
+            color: @{primary};
+            background-color: @{surfaceLow};
+            border-bottom: 3px solid @{primary};
+        }
+        QTabBar::tab:disabled {
+            color: @{outline};
+        }
+        QToolTip {
+            background-color: @{surfaceHighest};
+            color: @{onSurface};
+            border: 1px solid @{outline};
+            border-radius: 8px;
+            padding: 6px 8px;
+        }
+    )"));
+}
+
+inline QString getDialogStylesheet()
+{
+    return controlsStylesheet();
+}
+
+inline QString styleFilledButton()
+{
+    return applyPalette(QStringLiteral(
+        "QPushButton {"
+        "  color: @{onPrimary};"
+        "  background-color: @{primary};"
+        "  border: none;"
+        "  border-radius: 18px;"
+        "  padding: 7px 20px;"
+        "  font-weight: 600;"
+        "}"
+        "QPushButton:hover { background-color: @{primaryHover}; }"
+        "QPushButton:pressed { background-color: @{primaryPressed}; }"
+    ));
+}
+
+} // namespace M3Theme

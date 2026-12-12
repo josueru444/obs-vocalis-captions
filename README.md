@@ -47,7 +47,9 @@ El plugin admite dos modos operativos principales: inferencia local y privada me
 - **Panel Dock de Control (Qt6):**
   - Monitorización en tiempo real del estado de captura de voz (Habla, Silencio, Silenciado, Pausa).
   - Selector dinámico de entrada de audio y enlace a la fuente de subtítulos.
-  - Gestor de modelos Whisper con descarga directa desde repositorios HuggingFace, visualización de progreso y eliminación de archivos.
+  - Controles rápidos de idioma de entrada/salida, motor activo, conexión y salidas (pantalla OBS y Twitch).
+  - Ajustes avanzados separados para modelos Whisper, servidor personalizado, VAD, Twitch y rendimiento.
+  - Gestor de modelos Whisper con descarga HTTPS desde repositorios HuggingFace, visualización de progreso y eliminación de archivos.
   - Controles de intervención inmediata: botón de purga de subtítulos y conmutador de pausa/reanudación.
 ---
 
@@ -85,19 +87,19 @@ obs-vocalis-captions/
 
 ### 1. Configuración del Filtro de Audio
 1. En el panel **Mezclador de Audio** de OBS Studio, abra el menú contextual de la fuente de captura (micrófono o audio de escritorio) y seleccione **Filtros**.
-2. En la sección **Filtros de audio**, presione el botón **`+`** y añada el filtro **Traductor IA**.
-3. Seleccione el idioma de origen de la locución y el idioma de destino deseado.
+2. En **Filtros de audio**, pulse **`+`** y añada **Translator**.
+3. Pulse **Open Vocalis Dock** para abrir el panel en ese filtro.
 
 ### 2. Configuración de la Fuente de Salida
-1. En el panel **Fuentes**, presione **`+`** y agregue una fuente **Subtítulos IA**.
+1. En el panel **Fuentes**, presione **`+`** y agregue una fuente **Vocalis Captions**.
 2. Ajuste la plantilla visual o configure manualmente los parámetros de tipografía, dimensiones y colores.
 
 ### 3. Vinculación y Control desde el Dock
-1. Acceda al menú superior de OBS: **Paneles (Docks)** -> **Traductor IA**.
+1. Abra **Docks → Vocalis Captions**.
 2. En el panel:
-   - Verifique que el micrófono activo esté seleccionado en **Micrófono / Entrada de Audio**.
-   - En **Salida de Subtítulos**, seleccione la fuente de video creada en el paso 2.
-   - Seleccione el motor de inferencia (Local o Servidor Remoto).
+   - Seleccione el micrófono en **Audio source** y la salida en **Caption source**.
+   - Seleccione **Vocalis**, **Local** o **Custom Server** en **Engine**.
+   - Configure **Spoken language** y **Caption language**. Use **Settings** para editar los ajustes de la fuente seleccionada.
 3. Al emitir señal de voz, el indicador de estado cambiará a color verde y los subtítulos se actualizarán en el lienzo de renderizado.
 
 ---
@@ -106,11 +108,12 @@ obs-vocalis-captions/
 
 ### 1. Motor Local (whisper.cpp)
 
-El motor local ejecuta modelos Whisper en formato GGML directamente en la máquina del usuario, sin requerir conexión a internet ni emitir tráfico de red externo.
+El motor local ejecuta modelos Whisper en formato GGML directamente en la máquina del usuario. La transcripción no requiere conexión a internet ni cuenta; el audio nunca sale del equipo.
 
 - **Aceleración GPU:** Soporte para Vulkan en tarjetas gráficas compatibles.
 - **Traducción Directa:** La arquitectura interna de Whisper permite transcripción en el idioma original y traducción directa hacia el inglés de forma nativa.
 - **Configuración de Hilos:** Se recomienda asignar entre 2 y 4 hilos de CPU para mantener un equilibrio entre latencia y disponibilidad de recursos para la codificación de video.
+- **Publicación a Twitch sin motor Vocalis:** con la cuenta Vocalis iniciada y Twitch vinculado, los subtítulos ya transcritos en local se envían a la extensión de Twitch (`POST /api/v1/twitch/local-subtitles`) sin crear sesión de consumo ni usar el motor de transcripción de Vocalis. En este modo se publica el idioma del subtítulo mostrado en pantalla (original o inglés); para varios idiomas de Twitch usa el motor Vocalis.
 
 ### 2. Servidor Remoto (WebSocket + Opus)
 
@@ -119,6 +122,14 @@ Permite delegar la inferencia en un servidor dedicado o instancia en la nube. El
 - **Bajo Consumo de Ancho de Banda:** Flujo continuo de voz a ~24 kbps.
 - **Compatibilidad con TLS:** Soporte para esquemas `ws://` y `wss://` con verificación de certificados e indicación de nombre de servidor (SNI).
 - **Reconexión Automática:** Reintentos asíncronos programados mediante temporizadores no bloqueantes ante desconexiones de red.
+
+## Seguridad y privacidad
+
+- Los tokens de Vocalis y del servidor personalizado no se agregan a la URL del WebSocket; se envían mediante cabeceras de autenticación.
+- Las llamadas HTTP de la cuenta Vocalis rechazan HTTP sin cifrar para hosts remotos; `localhost`, `127.0.0.1` y `::1` se mantienen permitidos para desarrollo local.
+- Las descargas de modelos requieren HTTPS y siguen redirecciones que no reducen el nivel de seguridad.
+- En Windows los tokens de sesión usan DPAPI. En Linux/macOS el archivo de sesión se restringe al propietario (`0600`); se recomienda proteger también el perfil del sistema operativo.
+- La inferencia local no envía audio fuera del equipo. Si activas la salida a Twitch en modo Local, solo se envía el **texto** del subtítulo (nunca el audio), con la credencial de la cuenta únicamente en la cabecera `X-Streamer-Key`. El modo Vocalis y el servidor personalizado sí transmiten audio al endpoint configurado.
 
 ---
 
@@ -203,9 +214,9 @@ El gestor de modelos integrado en el panel Dock permite descargar y alternar ent
 - **Qt6:** Componentes `Core`, `Widgets` y `Network`.
 - **Compilador C++17:**
   - Windows: Visual Studio 2022 (MSVC toolset v143).
-  - Linux: GCC 11+ o Clang 14+ con paquetes de desarrollo (`libobs-dev`, `qt6-base-dev`, `libopus-dev`, `libssl-dev`, `pkg-config`).
+  - Linux: GCC 11+ o Clang 14+ con paquetes de desarrollo (`libobs-dev`, `qt6-base-dev`, `libopus-dev`, `libssl-dev`, `libvulkan-dev`, `glslang-tools`, `pkg-config`).
 - **Dependencias Opcionales:**
-  - Vulkan SDK para aceleración por GPU en whisper.cpp.
+  - Vulkan SDK para aceleración por GPU en whisper.cpp. En Linux también se aceptan el cargador Vulkan del sistema y `glslc`; si falta el paquete CMake de `SPIRV-Headers`, CMake lo descarga automáticamente durante la configuración.
   - OpenSSL para compatibilidad con WebSockets cifrados (`wss://`).
 
 ### Instrucciones de Construcción
@@ -272,6 +283,29 @@ El sistema CMake está preparado para que **no tengas que copiar archivos manual
 
 > Una vez finalice `cmake --build`, simplemente abre **OBS Studio** y el plugin estará instalado y listo para usarse.
 
+### Variables de compilación y vinculación
+
+Configura las URLs públicas del instalador en **Settings → Secrets and variables → Actions → Variables** de GitHub.
+
+| Variable | Valor esperado |
+| --- | --- |
+| `VOCALIS_PROD_API_URL` | Origen HTTPS del backend central de Vocalis |
+| `VOCALIS_PROD_WS_URL` | URL WSS del mismo backend con la ruta `/ws/audio` |
+| `VOCALIS_PAIRING_WEB_URL` | URL HTTPS del dashboard con la ruta `/dashboard/pair` |
+| `VOCALIS_DASHBOARD_URL` | URL HTTPS del dashboard con la ruta `/dashboard` |
+
+En OBS, abre **Vocalis Captions** e inicia sesión con el código de vinculación. Para publicar subtítulos en Twitch, vincula el canal en el dashboard de Vocalis y activa la salida **Twitch** en OBS. El backend usa `TWITCH_EXTENSION_CLIENT_ID` y `TWITCH_EXTENSION_SECRET` para publicar en la extensión. Guarda esos valores en la configuración del backend.
+
+### Pruebas unitarias
+
+El cliente HTTP compartido y el publicador de subtítulos a Twitch tienen pruebas QtTest independientes de OBS (sin red real: transporte inyectable y un servidor loopback local). Se activan con `-DVOCALIS_BUILD_TESTS=ON` y los scripts de CI (`build-ubuntu` / `Build-Windows.ps1`) las ejecutan con `ctest` tras compilar en Linux y Windows:
+
+```bash
+cmake -B build -S . -DVOCALIS_BUILD_TESTS=ON -DENABLE_QT=ON
+cmake --build build -j$(nproc)
+QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+```
+
 ---
 
 ## Diagnóstico y Resolución de Problemas
@@ -283,7 +317,7 @@ El sistema CMake está preparado para que **no tengas que copiar archivos manual
 
 - **Sobrecarga de CPU o pérdida de fotogramas durante la transmisión:**
   - Reduzca el tamaño del modelo seleccionado a `Tiny` o `Base`.
-  - Habilite la aceleración por hardware en las opciones del filtro (*Usar Tarjeta de Video (GPU)*) si dispone de soporte Vulkan.
+  - **Settings → Local → Compute → Auto** usa una GPU compatible cuando está disponible. **CPU** permite elegir el procesador manualmente.
   - Ajuste el número de hilos de cómputo en la configuración local de Whisper a un valor entre 2 y 4.
 
 - **Fallo de conexión en servidores WebSocket seguros (`wss://`):**

@@ -215,37 +215,21 @@ public:
 
     static QIcon iconRefresh(const QColor &color = QColor("#e0e0e0"), int size = 24)
     {
-        // Render at higher resolution for crisp scaling
-        int renderSize = size < 32 ? size * 2 : size;
-        QPixmap pixmap(renderSize, renderSize);
+        QPixmap pixmap(size * 2, size * 2);
+        pixmap.setDevicePixelRatio(2);
         pixmap.fill(Qt::transparent);
-        QPainter p(&pixmap);
-        p.setRenderHint(QPainter::Antialiasing);
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(color, size * 0.115, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
 
-        qreal s = renderSize;
-        qreal penWidth = qMax(1.8, s * 0.09);
-        QPen pen(color, penWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-        p.setPen(pen);
-        p.setBrush(Qt::NoBrush);
+        const QRectF bounds(size * 0.18, size * 0.18, size * 0.64, size * 0.64);
+        painter.drawArc(bounds, -52 * 16, -281 * 16);
 
-        qreal margin = s * 0.20;
-        QRectF arcRect(margin, margin, s - 2 * margin, s - 2 * margin);
-        // Draw 270 degree circular arc (from 50 deg to 320 deg)
-        p.drawArc(arcRect, 50 * 16, 270 * 16);
-
-        // Draw distinct triangular arrowhead at the top-right
-        p.setPen(Qt::NoPen);
-        p.setBrush(QBrush(color));
-        QPainterPath arrow;
-        qreal tipX = s * 0.76;
-        qreal tipY = s * 0.28;
-        qreal arrowSize = s * 0.22;
-        arrow.moveTo(tipX, tipY);
-        arrow.lineTo(tipX - arrowSize * 1.1, tipY - arrowSize * 0.6);
-        arrow.lineTo(tipX - arrowSize * 0.5, tipY + arrowSize * 0.7);
-        arrow.closeSubpath();
-        p.drawPath(arrow);
-
+        QPainterPath head;
+        head.moveTo(size * 0.58, size * 0.34);
+        head.lineTo(size * 0.785, size * 0.355);
+        head.lineTo(size * 0.80, size * 0.15);
+        painter.drawPath(head);
         return QIcon(pixmap);
     }
 
@@ -730,6 +714,57 @@ public:
         }
         path.closeSubpath();
         p.drawPath(path);
+
+        return QIcon(pixmap);
+    }
+
+    static QIcon iconDashboard(const QColor &color = QColor("#cccccc"), int size = 24)
+    {
+        int renderSize = size < 32 ? size * 2 : size;
+        QPixmap pixmap(renderSize, renderSize);
+        pixmap.fill(Qt::transparent);
+        QPainter p(&pixmap);
+        p.setRenderHint(QPainter::Antialiasing);
+
+        qreal s = renderSize;
+        QPen pen(color, qMax(1.6, s * 0.08), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        p.setPen(pen);
+        p.setBrush(Qt::NoBrush);
+
+        const qreal radius = s * 0.05;
+        p.drawRoundedRect(QRectF(s * 0.16, s * 0.16, s * 0.30, s * 0.30), radius, radius);
+        p.drawRoundedRect(QRectF(s * 0.54, s * 0.16, s * 0.30, s * 0.48), radius, radius);
+        p.drawRoundedRect(QRectF(s * 0.16, s * 0.54, s * 0.30, s * 0.30), radius, radius);
+        p.drawRoundedRect(QRectF(s * 0.54, s * 0.72, s * 0.30, s * 0.12), radius, radius);
+
+        return QIcon(pixmap);
+    }
+
+    static QIcon iconLogout(const QColor &color = QColor("#cccccc"), int size = 24)
+    {
+        int renderSize = size < 32 ? size * 2 : size;
+        QPixmap pixmap(renderSize, renderSize);
+        pixmap.fill(Qt::transparent);
+        QPainter p(&pixmap);
+        p.setRenderHint(QPainter::Antialiasing);
+
+        qreal s = renderSize;
+        QPen pen(color, qMax(1.6, s * 0.08), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        p.setPen(pen);
+        p.setBrush(Qt::NoBrush);
+
+        // Open door frame
+        p.drawLine(QPointF(s * 0.18, s * 0.16), QPointF(s * 0.56, s * 0.16));
+        p.drawLine(QPointF(s * 0.18, s * 0.16), QPointF(s * 0.18, s * 0.84));
+        p.drawLine(QPointF(s * 0.18, s * 0.84), QPointF(s * 0.56, s * 0.84));
+
+        // Arrow leaving the door
+        p.drawLine(QPointF(s * 0.36, s * 0.50), QPointF(s * 0.84, s * 0.50));
+        QPainterPath arrow;
+        arrow.moveTo(s * 0.68, s * 0.34);
+        arrow.lineTo(s * 0.84, s * 0.50);
+        arrow.lineTo(s * 0.68, s * 0.66);
+        p.drawPath(arrow);
 
         return QIcon(pixmap);
     }

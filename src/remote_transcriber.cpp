@@ -96,7 +96,6 @@ void RemoteTranscriber::process_message(const std::string &payload)
 	};
 
 	if (payload.find("\"connection_ready\"") != std::string::npos) {
-		std::string rem = extract_str("formatted_time");
 		int64_t server_time = extract_int64("server_time_ms");
 		int64_t session_started = extract_int64("session_started_at_ms");
 		int64_t expires_at = extract_int64("expires_at_ms");
@@ -114,8 +113,10 @@ void RemoteTranscriber::process_message(const std::string &payload)
 		if (avail_sec > 0) m_remaining_seconds.store(static_cast<int>(avail_sec));
 		m_credit_exhausted.store(false);
 
-		if (m_status_cb && !rem.empty()) {
-			m_status_cb("Connected (" + rem + ")");
+		// No se muestra tiempo estimado: el servicio ya no se cobra por tarifa fija.
+		// Solo se notifica estado conectado; el saldo disponible se muestra en el dock.
+		if (m_status_cb) {
+			m_status_cb("Connected");
 		}
 		return;
 	}
@@ -137,7 +138,7 @@ void RemoteTranscriber::process_message(const std::string &payload)
 		if (rem_sec <= 0) {
 			m_credit_exhausted.store(true);
 			m_remaining_seconds.store(0);
-			if (m_status_cb) m_status_cb("Balance depleted");
+			if (m_status_cb) m_status_cb("Disconnected");
 		}
 		return;
 	}
@@ -153,11 +154,8 @@ void RemoteTranscriber::process_message(const std::string &payload)
 	    payload.find("\"code\":\"emergency_maintenance\"") != std::string::npos ||
 	    payload.find("\"type\":\"emergency_maintenance\"") != std::string::npos) {
 		m_auto_connect.store(false);
-		if (m_status_cb) {
-			m_status_cb("Emergency Maintenance (Live translation disabled)");
-		}
 		blog(LOG_WARNING, "[RemoteTranscriber] Emergency maintenance message received. Halting connection.");
-		trigger_disconnect();
+		trigger_disconnect("Maintenance");
 		return;
 	}
 
@@ -165,31 +163,22 @@ void RemoteTranscriber::process_message(const std::string &payload)
 		m_credit_exhausted.store(true);
 		m_remaining_seconds.store(0);
 		m_auto_connect.store(false);
-		if (m_status_cb) {
-			m_status_cb("Balance depleted (Top up on web)");
-		}
 		blog(LOG_WARNING, "[RemoteTranscriber] Credit exhausted received. Halting connection.");
-		trigger_disconnect();
+		trigger_disconnect("Disconnected");
 		return;
 	}
 
 	if (payload.find("\"connection_replaced\"") != std::string::npos) {
 		m_auto_connect.store(false);
-		if (m_status_cb) {
-			m_status_cb("Session transferred");
-		}
 		blog(LOG_WARNING, "[RemoteTranscriber] Connection replaced by another client session. Halting reconnect.");
-		trigger_disconnect();
+		trigger_disconnect("Session transferred");
 		return;
 	}
 
 	if (payload.find("\"worker_unavailable\"") != std::string::npos) {
 		m_auto_connect.store(false);
-		if (m_status_cb) {
-			m_status_cb("AI Service Offline (Worker unavailable)");
-		}
 		blog(LOG_WARNING, "[RemoteTranscriber] AI Worker node is offline. Halting reconnect.");
-		trigger_disconnect();
+		trigger_disconnect("Service offline");
 		return;
 	}
 
@@ -209,6 +198,11 @@ void RemoteTranscriber::process_message(const std::string &payload)
 	}
 }
 
+
+static bool is_same_hdl(const websocketpp::connection_hdl &h1, const websocketpp::connection_hdl &h2)
+{
+	return !h1.owner_before(h2) && !h2.owner_before(h1);
+}
 
 // Initialize network transcriber client instance
 RemoteTranscriber::RemoteTranscriber(const std::string &url, ResultCallback on_result, StatusCallback on_status, bool auto_connect, const std::string &auth_token)
@@ -307,8 +301,8 @@ RemoteTranscriber::RemoteTranscriber(const std::string &url, ResultCallback on_r
 	m_client_tls->set_close_handler(close_handler);
 	m_client_tls->set_fail_handler(fail_handler);
 	m_client_tls->set_message_handler(
-		[this](websocketpp::connection_hdl, WsClientTls::message_ptr msg) {
-			if (msg->get_opcode() == websocketpp::frame::opcode::text)
+		[this](websocketpp::connection_hdl hdl, WsClientTls::message_ptr msg) {
+			if (is_same_hdl(hdl, m_hdl) && msg->get_opcode() == websocketpp::frame::opcode::text)
 				process_message(msg->get_payload());
 		});
 #endif
@@ -322,8 +316,8 @@ RemoteTranscriber::RemoteTranscriber(const std::string &url, ResultCallback on_r
 	m_client_plain->set_close_handler(close_handler);
 	m_client_plain->set_fail_handler(fail_handler);
 	m_client_plain->set_message_handler(
-		[this](websocketpp::connection_hdl, WsClientPlain::message_ptr msg) {
-			if (msg->get_opcode() == websocketpp::frame::opcode::text)
+		[this](websocketpp::connection_hdl hdl, WsClientPlain::message_ptr msg) {
+			if (is_same_hdl(hdl, m_hdl) && msg->get_opcode() == websocketpp::frame::opcode::text)
 				process_message(msg->get_payload());
 		});
 
@@ -379,115 +373,86 @@ RemoteTranscriber::~RemoteTranscriber()
 	}
 }
 
-static bool is_same_hdl(const websocketpp::connection_hdl &h1, const websocketpp::connection_hdl &h2)
+void RemoteTranscriber::update_endpoint(const std::string &url, const std::string &token, bool connect_now)
 {
-	return !h1.owner_before(h2) && !h2.owner_before(h1);
+    if (!m_running.load())
+        return;
+
+    asio::post(get_io_service(), [this, url, token, connect_now] {
+        const bool changed = url != m_url || token != m_auth_token;
+        if (!changed && !connect_now)
+            return;
+
+        const bool wasActive = is_connected() || is_connecting();
+        if (wasActive)
+            close_connection();
+
+        m_url = url;
+        m_auth_token = token;
+        if (m_url.empty()) {
+            if (m_status_cb)
+                m_status_cb("Disconnected");
+            return;
+        }
+        if (wasActive || connect_now || m_auto_connect.load()) {
+            m_reconnect_attempts.store(0);
+            connect();
+        }
+    });
 }
 
-// Set and get authentication token
-void RemoteTranscriber::set_auth_token(const std::string &token)
+void RemoteTranscriber::trigger_disconnect(const std::string &status)
 {
-	std::lock_guard<std::mutex> lock(m_token_mutex);
-	m_auth_token = token;
+    if (!m_running.load())
+        return;
+
+    asio::post(get_io_service(), [this, status] {
+        m_auto_connect.store(false);
+        m_reconnect_attempts.store(MAX_RECONNECT_ATTEMPTS + 10);
+        close_connection();
+        if (m_status_cb)
+            m_status_cb(status);
+    });
 }
 
-std::string RemoteTranscriber::get_auth_token() const
+void RemoteTranscriber::close_connection()
 {
-	std::lock_guard<std::mutex> lock(m_token_mutex);
-	return m_auth_token;
-}
+    m_connected.store(false);
+    m_connecting.store(false);
+    m_retrying.store(false);
+    m_encoded_frames_cache.clear();
+    m_encoded_pcm_count = 0;
 
-// Update WebSocket endpoint URL and reconnect if active
-void RemoteTranscriber::update_url(const std::string &new_url, bool force_connect)
-{
-	if (!m_running.load())
-		return;
+    if (m_reconnect_timer) {
+        m_reconnect_timer->cancel();
+        m_reconnect_timer.reset();
+    }
 
-	asio::post(get_io_service(), [this, new_url, force_connect]() {
-		blog(LOG_INFO, "[RemoteTranscriber] URL updated");
-		bool url_changed = (m_url != new_url);
-		m_url = new_url;
+    // Ignore callbacks from the old connection as soon as the route changes.
+    const auto handle = m_hdl;
+    m_hdl.reset();
+    if (handle.expired())
+        return;
 
-		if (!url_changed && m_connected.load() && !force_connect) {
-			if (m_status_cb)
-				m_status_cb("Connected");
-			return;
-		}
-
-		if (m_auto_connect.load() || force_connect || m_connected.load()) {
-			m_reconnect_attempts.store(0);
-			connect();
-		}
-	});
-}
-
-// Trigger manual connection
-void RemoteTranscriber::trigger_connect()
-{
-	if (!m_running.load())
-		return;
-
-	asio::post(get_io_service(), [this]() {
-		blog(LOG_INFO, "[RemoteTranscriber] Manual connect requested");
-		m_reconnect_attempts.store(0);
-		connect();
-	});
-}
-
-// Trigger manual disconnection
-void RemoteTranscriber::trigger_disconnect()
-{
-	if (!m_running.load())
-		return;
-
-	asio::post(get_io_service(), [this]() {
-		blog(LOG_INFO, "[RemoteTranscriber] Manual disconnect requested");
-		m_intentional_close.store(false); // limpiar flag: este cierre no debe omitir la limpieza de estado
-		m_auto_connect.store(false);
-		m_reconnect_attempts.store(MAX_RECONNECT_ATTEMPTS + 10);
-		m_connected.store(false);
-		m_connecting.store(false);
-		m_encoded_frames_cache.clear();
-		m_encoded_pcm_count = 0;
-
-		if (m_reconnect_timer) {
-			asio::error_code tec;
-			m_reconnect_timer->cancel(tec);
-			m_reconnect_timer.reset();
-		}
-
-		if (!m_hdl.expired()) {
-			websocketpp::lib::error_code ec;
+    websocketpp::lib::error_code error;
+    auto close = [&](auto &client) {
+        auto connection = client.get_con_from_hdl(handle, error);
+        if (error || !connection)
+            return;
+        if (connection->get_state() == websocketpp::session::state::connecting)
+            connection->terminate(error);
+        else
+            client.close(handle, websocketpp::close::status::normal, "Endpoint changed", error);
+    };
 #ifdef HAVE_OPENSSL
-			if (m_use_tls && m_client_tls) {
-				auto con = m_client_tls->get_con_from_hdl(m_hdl, ec);
-				if (!ec && con) {
-					if (con->get_state() == websocketpp::session::state::connecting) {
-						con->terminate(ec);
-					} else {
-						m_client_tls->close(m_hdl, websocketpp::close::status::normal, "Manual disconnect", ec);
-					}
-				}
-			} else
+    if (m_use_tls && m_client_tls) {
+        close(*m_client_tls);
+        return;
+    }
 #endif
-			if (!m_use_tls && m_client_plain) {
-				auto con = m_client_plain->get_con_from_hdl(m_hdl, ec);
-				if (!ec && con) {
-					if (con->get_state() == websocketpp::session::state::connecting) {
-						con->terminate(ec);
-					} else {
-						m_client_plain->close(m_hdl, websocketpp::close::status::normal, "Manual disconnect", ec);
-					}
-				}
-			}
-			m_hdl.reset();
-		}
-
-		if (m_status_cb)
-			m_status_cb("Disconnected");
-	});
+    if (m_client_plain)
+        close(*m_client_plain);
 }
-
 
 // Initiate WebSocket connection
 void RemoteTranscriber::connect()
@@ -504,24 +469,10 @@ void RemoteTranscriber::connect()
 		return;
 	}
 
-	// Close old connection safely if active before starting a new one.
-	// IMPORTANTE: activar m_intentional_close ANTES de cerrar el handle para que
-	// on_close() sepa que este cierre es intencional y no debe llamar schedule_reconnect().
-	// Esto evita que m_connecting quede bloqueado en true cuando on_close() dispara
-	// justo mientras connect() ya está estableciendo la nueva conexión.
-	m_connected.store(false);
-	if (!m_hdl.expired()) {
-		m_intentional_close.store(true, std::memory_order_release);
-		websocketpp::lib::error_code ec;
-#ifdef HAVE_OPENSSL
-		if (m_use_tls && m_client_tls)
-			m_client_tls->close(m_hdl, websocketpp::close::status::going_away, "Reconnecting", ec);
-		else
-#endif
-		if (!m_use_tls && m_client_plain)
-			m_client_plain->close(m_hdl, websocketpp::close::status::going_away, "Reconnecting", ec);
-		m_hdl.reset();
-	}
+    if (!m_hdl.expired()) {
+        close_connection();
+        m_connecting.store(true);
+    }
 
 	if (m_url.empty()) {
 		m_connecting.store(false);
@@ -564,7 +515,7 @@ void RemoteTranscriber::connect()
 
 		// Skip ngrok free-tier browser interstitial page
 		con->append_header("ngrok-skip-browser-warning", "true");
-        con->replace_header("User-Agent", "OBS-Plugin-Traduccion/1.0");
+        con->replace_header("User-Agent", "Vocalis Captions");
 
         // Set Origin to avoid 400 Bad Request on strict servers/proxies
         if (auto uri = con->get_uri()) {
@@ -576,11 +527,7 @@ void RemoteTranscriber::connect()
 
         // Add standard Authorization Bearer and X-Streamer-Key headers
         {
-            std::string token_val;
-            {
-                std::lock_guard<std::mutex> lock(m_token_mutex);
-                token_val = m_auth_token;
-            }
+            std::string token_val = m_auth_token;
             if (token_val.empty()) {
                 size_t token_pos = m_url.find("token=");
                 if (token_pos != std::string::npos) {
@@ -618,7 +565,7 @@ void RemoteTranscriber::connect()
 		}
 
 		con->append_header("ngrok-skip-browser-warning", "true");
-        con->replace_header("User-Agent", "OBS-Plugin-Traduccion/1.0");
+        con->replace_header("User-Agent", "Vocalis Captions");
         if (auto uri = con->get_uri()) {
             std::string sni_host = uri->get_host();
             size_t colon = sni_host.find(':');
@@ -628,11 +575,7 @@ void RemoteTranscriber::connect()
 
         // Add standard Authorization Bearer and X-Streamer-Key headers
         {
-            std::string token_val;
-            {
-                std::lock_guard<std::mutex> lock(m_token_mutex);
-                token_val = m_auth_token;
-            }
+            std::string token_val = m_auth_token;
             if (token_val.empty()) {
                 size_t token_pos = m_url.find("token=");
                 if (token_pos != std::string::npos) {
@@ -660,6 +603,7 @@ void RemoteTranscriber::schedule_reconnect()
 	if (!m_running.load() || m_url.empty())
 		return;
 
+    m_retrying.store(false);
 	int attempts = m_reconnect_attempts.load();
 	if (attempts >= MAX_RECONNECT_ATTEMPTS) {
 		blog(LOG_WARNING, "[RemoteTranscriber] Reconnect limit reached (%d). Halting auto-reconnect.", MAX_RECONNECT_ATTEMPTS);
@@ -685,16 +629,19 @@ void RemoteTranscriber::schedule_reconnect()
 	}
 
 	// Use steady_timer to avoid blocking io_context
+    m_retrying.store(true);
 	m_reconnect_timer = std::make_shared<asio::steady_timer>(get_io_service(),
 	                                                         std::chrono::seconds(delay_sec));
 	auto timer = m_reconnect_timer;
 	timer->async_wait([this, timer, alive = m_alive](const asio::error_code &ec) {
-		if (!*alive) return;
-		if (!ec && m_running.load() && !m_url.empty() && m_reconnect_attempts.load() <= MAX_RECONNECT_ATTEMPTS) {
+        if (!*alive || ec)
+            return;
+        m_retrying.store(false);
+		if (m_running.load() && !m_url.empty() && m_reconnect_attempts.load() <= MAX_RECONNECT_ATTEMPTS) {
 			blog(LOG_INFO, "[RemoteTranscriber] Retrying connection (attempt %d/%d)...",
 			     m_reconnect_attempts.load(), MAX_RECONNECT_ATTEMPTS);
 			connect();
-		} else if (!ec && m_running.load()) {
+		} else if (m_running.load()) {
 			blog(LOG_WARNING, "[RemoteTranscriber] Reconnect limit reached (%d). Halting auto-reconnect.", MAX_RECONNECT_ATTEMPTS);
 			m_connecting.store(false);
 			m_connected.store(false);
@@ -770,7 +717,7 @@ void RemoteTranscriber::on_close(websocketpp::connection_hdl hdl)
 		m_remaining_seconds.store(0);
 		m_auto_connect.store(false);
 		if (m_status_cb) {
-			m_status_cb("Balance depleted (Top up on web)");
+			m_status_cb("Disconnected");
 		}
 		blog(LOG_WARNING, "[RemoteTranscriber] Connection stopped: credits exhausted. Halting reconnect.");
 		return;
@@ -784,7 +731,7 @@ void RemoteTranscriber::on_close(websocketpp::connection_hdl hdl)
 	    close_reason.find("Emergency") != std::string::npos) {
 		m_auto_connect.store(false);
 		if (m_status_cb) {
-			m_status_cb("Emergency Maintenance (Live translation disabled)");
+			m_status_cb("Maintenance");
 		}
 		blog(LOG_WARNING, "[RemoteTranscriber] Connection stopped: System in Emergency Maintenance mode. Halting reconnect.");
 		return;
@@ -809,18 +756,9 @@ void RemoteTranscriber::on_close(websocketpp::connection_hdl hdl)
 	    close_reason.find("worker_unavailable") != std::string::npos) {
 		m_auto_connect.store(false);
 		if (m_status_cb) {
-			m_status_cb("AI Service Offline (Worker unavailable)");
+			m_status_cb("Service offline");
 		}
 		blog(LOG_WARNING, "[RemoteTranscriber] AI Worker node is offline. Halting reconnect.");
-		return;
-	}
-
-	// Verificar si este cierre fue iniciado intencionalmente por connect() para reemplazar
-	// la conexión anterior. En ese caso NO debemos reconectar — ya hay una nueva conexión
-	// siendo establecida. m_connecting sigue en true y será reseteado por on_open().
-	if (m_intentional_close.exchange(false, std::memory_order_acq_rel)) {
-		blog(LOG_INFO, "[RemoteTranscriber] Cierre intencional en on_close() — nueva conexión ya en progreso. "
-		               "Omitiendo schedule_reconnect().");
 		return;
 	}
 
