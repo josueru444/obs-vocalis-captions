@@ -4,6 +4,9 @@
 #include <QTcpSocket>
 #include <QtTest>
 
+#include <chrono>
+#include <future>
+
 class HttpClientTests : public QObject {
 	Q_OBJECT
 
@@ -50,7 +53,9 @@ void HttpClientTests::loopbackHttpRoundTrip()
 	});
 
 	const QUrl url(QString("http://127.0.0.1:%1/api/v1/ping").arg(port));
-	const VocalisHttp::VocalisHttpResult result = VocalisHttp::performHttpRequest("GET", url);
+	auto request = std::async(std::launch::async, [url] { return VocalisHttp::performHttpRequest("GET", url); });
+	QTRY_VERIFY_WITH_TIMEOUT(request.wait_for(std::chrono::seconds(0)) == std::future_status::ready, 4000);
+	const VocalisHttp::VocalisHttpResult result = request.get();
 	QVERIFY2(result.success, qPrintable(result.errorMessage));
 	QCOMPARE(result.statusCode, 200);
 	QVERIFY(result.body.contains("\"ok\":true"));

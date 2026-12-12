@@ -300,10 +300,10 @@ En OBS, abre **Vocalis Captions** e inicia sesión con el código de vinculació
 
 ### Pruebas unitarias
 
-El cliente HTTP compartido y el publicador de subtítulos a Twitch tienen pruebas QtTest independientes de OBS (sin red real: transporte inyectable y un servidor loopback local). Se activan con `-DVOCALIS_BUILD_TESTS=ON` y los scripts de CI (`build-ubuntu` / `Build-Windows.ps1`) las ejecutan con `ctest` tras compilar en Linux y Windows:
+El cliente HTTP compartido y el publicador de subtítulos a Twitch tienen pruebas QtTest con transporte inyectable y un servidor loopback local. Para ejecutarlas se necesita un SDK Qt 6 con QtTest. CI instala ese SDK en un job de pruebas independiente en Windows. También se pueden ejecutar junto al plugin con `-DVOCALIS_BUILD_TESTS=ON` si el SDK instalado incluye QtTest.
 
 ```bash
-cmake -B build -S . -DVOCALIS_BUILD_TESTS=ON -DENABLE_QT=ON
+cmake -B build -S tests
 cmake --build build -j$(nproc)
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ```

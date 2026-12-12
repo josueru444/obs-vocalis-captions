@@ -550,19 +550,5 @@ install(FILES
 option(VOCALIS_BUILD_TESTS "Build plugin unit tests" OFF)
 if(VOCALIS_BUILD_TESTS)
     enable_testing()
-    find_package(Qt6 REQUIRED COMPONENTS Test)
-    foreach(_vocalis_test publisher http_client)
-        add_executable(vocalis-${_vocalis_test}-tests
-                tests/${_vocalis_test}_tests.cpp
-                src/ui/http_client.cpp
-                src/ui/http_client.h
-                src/ui/twitch_subtitle_publisher.cpp
-                src/ui/twitch_subtitle_publisher.h)
-        target_link_libraries(vocalis-${_vocalis_test}-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Network Qt6::Test)
-        if(WIN32)
-            target_link_libraries(vocalis-${_vocalis_test}-tests PRIVATE winhttp ws2_32)
-        endif()
-        set_target_properties(vocalis-${_vocalis_test}-tests PROPERTIES AUTOMOC ON)
-        add_test(NAME vocalis-${_vocalis_test} COMMAND vocalis-${_vocalis_test}-tests)
-    endforeach()
+    add_subdirectory(tests)
 endif()
