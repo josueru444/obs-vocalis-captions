@@ -107,7 +107,8 @@ inline QString applyPalette(QString css)
 // ── Shared widget stylesheet (dock + settings dialog) ───────────────────────
 inline QString controlsStylesheet()
 {
-    return applyPalette(QStringLiteral(R"(
+    // Keep each UTF-16 literal below MSVC's string literal size limit.
+    QString stylesheet = QStringLiteral(R"(
         QWidget#vocalisDockRoot, QWidget#vocalisDock, QDialog#vocalisSettings {
             background-color: @{surface};
             color: @{onSurface};
@@ -263,7 +264,9 @@ inline QString controlsStylesheet()
         }
         QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
             background: transparent;
-        }
+        })");
+
+    stylesheet += QStringLiteral(R"(
         QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {
             color: @{onSurface};
             background-color: @{surfaceHighest};
@@ -413,7 +416,9 @@ inline QString controlsStylesheet()
         }
         QToolButton#advancedSettings:pressed {
             background-color: @{secondaryContainerPressed};
-        }
+        })");
+
+    stylesheet += QStringLiteral(R"(
         QToolButton#accountAction, QToolButton#accountActionDanger {
             background-color: transparent;
             border: 1px solid transparent;
@@ -624,7 +629,8 @@ inline QString controlsStylesheet()
             border-radius: 8px;
             padding: 6px 8px;
         }
-    )"));
+    )");
+    return applyPalette(stylesheet);
 }
 
 inline QString getDialogStylesheet()
