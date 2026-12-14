@@ -63,9 +63,12 @@
       "name": "windows-ci-x64",
       "inherits": ["windows-x64"],
       "displayName": "Windows x64 CI build",
-      "description": "Build for Windows x64 on CI",
+      "description": "Build for Windows x64 on CI with a fixed AVX2 CPU target",
       "cacheVariables": {
-        "CMAKE_COMPILE_WARNING_AS_ERROR": true
+        "CMAKE_COMPILE_WARNING_AS_ERROR": true,
+        "GGML_NATIVE": false,
+        "GGML_AVX2": true,
+        "GGML_AVX512": false
       }
     },
     {
