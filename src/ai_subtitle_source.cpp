@@ -161,15 +161,15 @@ static size_t utf8_char_count(const std::string &s)
 static void *my_font_create(obs_data_t *settings, obs_source_t *source)
 {
 	(void)source;
-	(void)settings;
 
 	MyCaptionsFont *data = new MyCaptionsFont();
-	data->cached_bg_color = -1;
-	data->cached_fixed_bg_width = false;
-	data->cached_custom_width = 900;
-	data->cached_bottom_align = false;
-	data->cached_align = "left";
-	data->cached_max_lines = 3;
+	data->cached_custom_width = (long)obs_data_get_int(settings, "custom_width");
+	data->cached_bottom_align = obs_data_get_bool(settings, "bottom_align");
+	data->cached_max_lines = (int)obs_data_get_int(settings, "max_lines");
+	obs_data_t *configured_font = obs_data_get_obj(settings, "font");
+	const int configured_size = configured_font ? (int)obs_data_get_int(configured_font, "size") : 0;
+	obs_data_release(configured_font);
+	data->cached_font_size = configured_size > 0 ? configured_size : 45;
 
 	obs_data_t *text_defaults = obs_data_create();
 	obs_data_set_string(text_defaults, "text", "");
@@ -419,8 +419,9 @@ static void my_font_render(void *data, gs_effect_t *effect)
 static uint32_t my_font_get_width(void *data)
 {
 	MyCaptionsFont *ctx = (MyCaptionsFont *)data;
+	// Keep the source selectable and movable while it renders transparently.
 	if (ctx->anim_state == SubtitleAnimState::ANIM_IDLE || ctx->displayed_text.empty())
-		return 0;
+		return ctx->cached_custom_width > 0 ? (uint32_t)ctx->cached_custom_width : 900;
 	if (ctx->cached_fixed_bg_width)
 		return ctx->cached_custom_width;
 	float pad_x = get_pad_x(ctx);
@@ -430,17 +431,17 @@ static uint32_t my_font_get_width(void *data)
 static uint32_t my_font_get_height(void *data)
 {
 	MyCaptionsFont *ctx = (MyCaptionsFont *)data;
-	if (ctx->anim_state == SubtitleAnimState::ANIM_IDLE || ctx->displayed_text.empty())
-		return 0;
+	const bool idle = ctx->anim_state == SubtitleAnimState::ANIM_IDLE || ctx->displayed_text.empty();
 	float pad_y = get_pad_y(ctx);
-	bool show_badge_header = (ctx->cached_show_lang_badge &&
+	bool show_badge_header = (!idle && ctx->cached_show_lang_badge &&
 	                          ctx->cached_lang_badge_style == "header" &&
 	                          !ctx->cached_lang_code.empty());
 	uint32_t lang_cy = show_badge_header ? obs_source_get_height(ctx->lang_font) : 0;
 	float badge_gap = (show_badge_header && lang_cy > 0) ? (pad_y * 0.35f) : 0.0f;
-	if (ctx->cached_bottom_align) {
-		float estimated_line_height = (float)ctx->cached_font_size * 1.35f;
-		return (uint32_t)(ctx->cached_max_lines * estimated_line_height + pad_y * 2.0f + (float)lang_cy + badge_gap);
+	if (idle || ctx->cached_bottom_align) {
+		const int lines = ctx->cached_bottom_align ? std::max(1, ctx->cached_max_lines) : 1;
+		const float estimated_line_height = (float)ctx->cached_font_size * 1.35f;
+		return (uint32_t)(lines * estimated_line_height + pad_y * 2.0f + (float)lang_cy + badge_gap);
 	}
 	return obs_source_get_height(ctx->text_font) + (uint32_t)(pad_y * 2.0f + (float)lang_cy + badge_gap);
 }
