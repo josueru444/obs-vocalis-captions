@@ -1157,13 +1157,15 @@ static void start_transcription_backend(ai_filter_data *filter)
 
     const RemoteEndpoint endpoint = remote_endpoint(*filter, obs_frontend_streaming_active());
     auto result = [filter](const TranscriptionResult &response) {
-        std::string chosen = response.text;
+        std::string chosen = response.text.empty() ? response.original_text : response.text;
         std::string language;
         {
             std::lock_guard<std::mutex> lock(filter->configuration_mutex);
             language = filter->target_language;
         }
-        if (!language.empty() && language != "original") {
+        if (language == "original" && !response.original_text.empty()) {
+            chosen = response.original_text;
+        } else if (!language.empty()) {
             auto translation = response.translations.find(language);
             if (translation != response.translations.end() && !translation->second.empty())
                 chosen = translation->second;

@@ -1030,7 +1030,7 @@ extern "C" struct obs_source_info get_my_font_info()
 	struct obs_source_info info = {0};
 	info.id = "fuente_subtitulos_ia";
 	info.type = OBS_SOURCE_TYPE_INPUT;
-	info.output_flags = OBS_SOURCE_VIDEO;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
 	info.icon_type = OBS_ICON_TYPE_TEXT;
 
 	info.get_name = [](void *) {

@@ -1,4 +1,5 @@
 #include "remote_transcriber.h"
+#include "vocalis_endpoints.h"
 #include <obs-module.h>
 
 #include <asio/steady_timer.hpp>
@@ -7,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QUrl>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -113,8 +115,7 @@ void RemoteTranscriber::process_message(const std::string &payload)
 		if (avail_sec > 0) m_remaining_seconds.store(static_cast<int>(avail_sec));
 		m_credit_exhausted.store(false);
 
-		// No se muestra tiempo estimado: el servicio ya no se cobra por tarifa fija.
-		// Solo se notifica estado conectado; el saldo disponible se muestra en el dock.
+		blog(LOG_INFO, "[RemoteTranscriber] Backend confirmed transcription session");
 		if (m_status_cb) {
 			m_status_cb("Connected");
 		}
@@ -193,7 +194,7 @@ void RemoteTranscriber::process_message(const std::string &payload)
 
 
 	TranscriptionResult res = parse_json_response(payload);
-	if (m_callback && (!res.text.empty() || res.is_final)) {
+	if (m_callback && (!res.text.empty() || !res.original_text.empty() || !res.translations.empty() || res.is_final)) {
 		m_callback(res);
 	}
 }
@@ -454,6 +455,14 @@ void RemoteTranscriber::close_connection()
         close(*m_client_plain);
 }
 
+static bool is_vocalis_endpoint(const std::string &url)
+{
+    const QUrl destination = QUrl::fromEncoded(QByteArray::fromStdString(url));
+    const QUrl vocalis_url(VocalisEndpoints::getDefaultWsUrl());
+    const auto without_parameters = QUrl::RemoveQuery | QUrl::RemoveFragment;
+    return destination.adjusted(without_parameters) == vocalis_url.adjusted(without_parameters);
+}
+
 // Initiate WebSocket connection
 void RemoteTranscriber::connect()
 {
@@ -496,6 +505,9 @@ void RemoteTranscriber::connect()
 	// Re-evaluate protocol for current URL
 	m_use_tls = is_wss;
 
+	// Vocalis accepts native OBS clients without a browser Origin.
+	const bool sendOrigin = !is_vocalis_endpoint(m_url);
+
 	if (m_status_cb)
 		m_status_cb("Connecting...");
 
@@ -517,8 +529,8 @@ void RemoteTranscriber::connect()
 		con->append_header("ngrok-skip-browser-warning", "true");
         con->replace_header("User-Agent", "Vocalis Captions");
 
-        // Set Origin to avoid 400 Bad Request on strict servers/proxies
-        if (auto uri = con->get_uri()) {
+        // Custom servers may expect the same Origin as before.
+        if (auto uri = con->get_uri(); sendOrigin && uri) {
             std::string sni_host = uri->get_host();
             size_t colon = sni_host.find(':');
             if (colon != std::string::npos) sni_host = sni_host.substr(0, colon);
@@ -566,7 +578,7 @@ void RemoteTranscriber::connect()
 
 		con->append_header("ngrok-skip-browser-warning", "true");
         con->replace_header("User-Agent", "Vocalis Captions");
-        if (auto uri = con->get_uri()) {
+        if (auto uri = con->get_uri(); sendOrigin && uri) {
             std::string sni_host = uri->get_host();
             size_t colon = sni_host.find(':');
             if (colon != std::string::npos) sni_host = sni_host.substr(0, colon);
@@ -661,8 +673,8 @@ void RemoteTranscriber::on_open(websocketpp::connection_hdl hdl)
 	m_connected.store(true);
 	m_reconnect_attempts.store(0);
 	if (m_status_cb)
-		m_status_cb("Connected");
-	blog(LOG_INFO, "[RemoteTranscriber] Connected successfully");
+		m_status_cb(is_vocalis_endpoint(m_url) ? "Starting transcription..." : "Connected");
+	blog(LOG_INFO, "[RemoteTranscriber] WebSocket opened");
 }
 
 void RemoteTranscriber::on_close(websocketpp::connection_hdl hdl)
