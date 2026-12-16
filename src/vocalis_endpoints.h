@@ -4,14 +4,19 @@
 #include <QUrl>
 
 // Include optional local secrets header if available (excluded from Git in .gitignore)
+// Este es el lugar MAS SEGURO para URLs de produccion en dev local:
+// copia vocalis_secrets_local.h.example a vocalis_secrets_local.h (untracked)
+// y pon ahi tus URLs. Nunca commitees ese archivo.
 #if __has_include("vocalis_secrets_local.h")
 #undef VOCALIS_DEFAULT_WS_URL
 #undef VOCALIS_DEFAULT_API_URL
 #undef VOCALIS_PAIRING_WEB_URL
+#undef VOCALIS_DEFAULT_DASHBOARD_URL
 #include "vocalis_secrets_local.h"
 #endif
 
-// Default fallbacks for open-source builds when no private secrets are injected at compile time
+// Defaults seguros para builds open-source: localhost, sin secretos.
+// Se sobreescriben con -D de CMake (CI con GitHub Secrets) o con el .h local.
 #ifndef VOCALIS_DEFAULT_WS_URL
 #define VOCALIS_DEFAULT_WS_URL "ws://127.0.0.1:8000/ws/audio"
 #endif

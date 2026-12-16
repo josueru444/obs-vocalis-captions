@@ -21,6 +21,8 @@ public:
 
     // Check if pairing is currently in progress
     bool isPairing() const { return m_isPairing.load(); }
+    QString pairingCode() const { return isPairing() ? m_pairingCode : QString(); }
+    QString verificationUrl() const { return isPairing() ? m_verificationUrl : QString(); }
 
     // Logout and clear local credentials
     void logout();
@@ -38,9 +40,15 @@ signals:
 
 private:
     void stopPolling();
+    void stopProfileRefresh();
     void pollLoop(const QString &deviceCode, int intervalSeconds, int maxSeconds);
 
+    QString m_pairingCode;
+    QString m_verificationUrl;
     std::atomic<bool> m_isPairing{false};
     std::atomic<bool> m_cancelRequested{false};
     std::thread m_pollThread;
+    std::atomic<bool> m_profileRefreshInFlight{false};
+    std::atomic<bool> m_profileCancelRequested{false};
+    std::thread m_profileThread;
 };

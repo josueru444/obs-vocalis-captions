@@ -13,10 +13,22 @@
 #include <QRegularExpression>
 #include <obs-module.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #include <winhttp.h>
 #include <thread>
 #pragma comment(lib, "winhttp.lib")
+#else
+#include <QNetworkAccessManager>
+#include <QNetworkRequest>
+#include <QNetworkReply>
+#include <QEventLoop>
+#include <QTimer>
+#include <thread>
+#endif
 
 TwitchOAuthManager::TwitchOAuthManager(QObject *parent)
     : QObject(parent),
@@ -338,6 +350,7 @@ struct WinHttpResponse {
     QString errorMessage;
 };
 
+#ifdef _WIN32
 static WinHttpResponse performWinHttpRequest(const QString &verb, const QUrl &url,
                                              const QMap<QString, QString> &headers = QMap<QString, QString>(),
                                              const QByteArray &postData = QByteArray())
@@ -445,6 +458,63 @@ static WinHttpResponse performWinHttpRequest(const QString &verb, const QUrl &ur
     result.success = (result.statusCode >= 200 && result.statusCode < 300);
     return result;
 }
+
+#else
+// Linux/macOS: synchronous HTTP via QtNetwork (QNetworkAccessManager + QEventLoop).
+// Se usa solo desde hilos de trabajo (fetchUserProfile/sync), no desde el hilo UI.
+static WinHttpResponse performWinHttpRequest(const QString &verb, const QUrl &url,
+                                             const QMap<QString, QString> &headers = QMap<QString, QString>(),
+                                             const QByteArray &postData = QByteArray())
+{
+    WinHttpResponse result;
+    QNetworkAccessManager manager;
+    QNetworkRequest request(url);
+    for (auto it = headers.begin(); it != headers.end(); ++it) {
+        request.setRawHeader(it.key().toUtf8(), it.value().toUtf8());
+    }
+    // User-Agent equivalente al de Windows
+    if (!headers.contains("User-Agent")) {
+        request.setRawHeader("User-Agent", "Vocalis-OBS/1.0");
+    }
+
+    QNetworkReply *reply = nullptr;
+    if (verb.compare("POST", Qt::CaseInsensitive) == 0) {
+        reply = manager.post(request, postData);
+    } else if (verb.compare("PUT", Qt::CaseInsensitive) == 0) {
+        reply = manager.put(request, postData);
+    } else {
+        reply = manager.get(request);
+    }
+    if (!reply) {
+        result.errorMessage = "Failed to create network request";
+        return result;
+    }
+
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+    timer.start(15000);
+    loop.exec();
+    timer.stop();
+
+    if (!reply->isFinished()) {
+        reply->abort();
+        result.errorMessage = "HTTP request timed out";
+        reply->deleteLater();
+        return result;
+    }
+    result.statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    result.body = reply->readAll();
+    if (reply->error() != QNetworkReply::NoError && (result.statusCode < 200 || result.statusCode >= 300)) {
+        result.errorMessage = reply->errorString();
+    }
+    result.success = (result.statusCode >= 200 && result.statusCode < 300);
+    reply->deleteLater();
+    return result;
+}
+#endif
 
 bool TwitchOAuthManager::syncWithVocalisBackend(const QString &accessToken, QString &outStreamerKey, double &outBalance)
 {

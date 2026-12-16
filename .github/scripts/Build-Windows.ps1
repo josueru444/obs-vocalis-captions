@@ -48,6 +48,8 @@ function Build {
     Ensure-Location $ProjectRoot
 
     $CmakeArgs = @('--preset', "windows-ci-${Target}")
+    # URLs de produccion via Secrets (nunca hardcodeadas en el repo).
+    # Defaults seguros en CMakeLists.txt apuntan a localhost.
     if ($Env:VOCALIS_PROD_WS_URL) {
         $CmakeArgs += "-DVOCALIS_DEFAULT_WS_URL=$($Env:VOCALIS_PROD_WS_URL)"
     }
@@ -57,6 +59,10 @@ function Build {
     if ($Env:VOCALIS_PAIRING_WEB_URL) {
         $CmakeArgs += "-DVOCALIS_PAIRING_WEB_URL=$($Env:VOCALIS_PAIRING_WEB_URL)"
     }
+    if ($Env:VOCALIS_DASHBOARD_URL) {
+        $CmakeArgs += "-DVOCALIS_DEFAULT_DASHBOARD_URL=$($Env:VOCALIS_DASHBOARD_URL)"
+    }
+    $CmakeArgs += "-DVOCALIS_BUILD_TESTS=ON"
     $CmakeBuildArgs = @('--build')
     $CmakeInstallArgs = @()
 
@@ -84,6 +90,10 @@ function Build {
 
     Log-Group "Building ${ProductName}..."
     Invoke-External cmake @CmakeBuildArgs
+
+    Log-Group "Running unit tests..."
+    $Env:QT_QPA_PLATFORM = "offscreen"
+    Invoke-External ctest @('--test-dir', "build_${Target}", '-C', $Configuration, '--output-on-failure')
 
     Log-Group "Installing ${ProductName}..."
     Invoke-External cmake @CmakeInstallArgs

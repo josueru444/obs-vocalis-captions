@@ -1,26 +1,61 @@
 #include "audio_processor.h"
-#include <iostream>
+#include "ggml-backend.h"
 #include <thread>
 #include <algorithm>
+#include <exception>
+#include <mutex>
 #include <obs-module.h>
 
-audio_processor::audio_processor(const std::string &model_path, bool use_gpu)
+static void whisper_backend_log(enum ggml_log_level level, const char *text, void *)
 {
-	if (model_path.empty()) {
-		blog(LOG_ERROR, "[AI Translator] Whisper model path is empty! Local transcription disabled.");
-		ctx = nullptr;
-		return;
-	}
+    if (!text || (level < GGML_LOG_LEVEL_INFO && level != GGML_LOG_LEVEL_CONT))
+        return;
+    blog(level == GGML_LOG_LEVEL_ERROR ? LOG_ERROR : level == GGML_LOG_LEVEL_WARN ? LOG_WARNING : LOG_INFO,
+         "[Vocalis Captions] Whisper: %s", text);
+}
 
-	struct whisper_context_params cparams = whisper_context_default_params();
-	cparams.use_gpu = use_gpu;
-	ctx = whisper_init_from_file_with_params(model_path.c_str(), cparams);
+audio_processor::audio_processor(const std::string &model_path, bool automatic)
+{
+    if (model_path.empty())
+        return;
 
-	if (ctx == nullptr) {
-		blog(LOG_ERROR, "[AI Translator] Error loading whisper model from path: '%s'. Make sure the ggml model file exists!", model_path.c_str());
-	} else {
-		blog(LOG_INFO, "[AI Translator] Whisper model loaded successfully: '%s' (GPU: %s)", model_path.c_str(), use_gpu ? "ENABLED" : "DISABLED");
-	}
+    static std::once_flag logCallback;
+    std::call_once(logCallback, [] { whisper_log_set(whisper_backend_log, nullptr); });
+
+    auto params = whisper_context_default_params();
+#if VOCALIS_WHISPER_VULKAN
+    params.use_gpu = automatic &&
+                     (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) ||
+                      ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU));
+#else
+    (void)automatic;
+    params.use_gpu = false;
+#endif
+
+    const auto initialize = [&] {
+        try {
+            return whisper_init_from_file_with_params(model_path.c_str(), params);
+        } catch (const std::exception &error) {
+            blog(LOG_WARNING, "[Vocalis Captions] Whisper initialization: %s", error.what());
+            return static_cast<whisper_context *>(nullptr);
+        }
+    };
+    ctx = initialize();
+    if (!ctx && params.use_gpu) {
+        blog(LOG_WARNING, "[Vocalis Captions] Whisper GPU initialization failed. Retrying on CPU.");
+        params.use_gpu = false;
+        ctx = initialize();
+    }
+
+    if (!ctx) {
+        blog(LOG_ERROR, "[Vocalis Captions] Could not load Whisper model: %s", model_path.c_str());
+    } else if (!can_translate()) {
+        blog(LOG_INFO,
+             "[Vocalis Captions] English-only Whisper model: translation to English is not available, "
+             "transcription will stay in the spoken language.");
+    } else if (!params.use_gpu) {
+        blog(LOG_INFO, "[Vocalis Captions] Whisper initialized on CPU.");
+    }
 }
 
 audio_processor::~audio_processor()
@@ -32,7 +67,8 @@ audio_processor::~audio_processor()
 }
 
 std::string audio_processor::process_audio(const std::vector<float> &pcmf32, const std::string &language,
-					   bool translate, const std::string &initial_prompt, int n_threads)
+					   bool translate, const std::string &initial_prompt, int n_threads,
+					   std::string *source_language)
 {
 	if (ctx == nullptr) {
 		blog(LOG_WARNING, "[AI Translator] Local inference skipped: Whisper context is NULL (model not loaded).");
@@ -58,7 +94,9 @@ std::string audio_processor::process_audio(const std::vector<float> &pcmf32, con
 	wparams.temperature_inc = 0.0f;
 
 	wparams.language = language.c_str();
-	wparams.translate = translate;
+	// Translation is only ever offered toward English, and only when the
+	// loaded model is multilingual (English-only models cannot translate).
+	wparams.translate = translate && can_translate();
 
 	// Configure anti-hallucination thresholds
 	wparams.suppress_blank = true;
@@ -73,6 +111,11 @@ std::string audio_processor::process_audio(const std::vector<float> &pcmf32, con
 	}
 
 	std::string final_result = "";
+	if (source_language) {
+		const char *detected = can_translate() ? whisper_lang_str(whisper_full_lang_id(ctx)) : "en";
+		if (detected)
+			*source_language = detected;
+	}
 	int n_segments = whisper_full_n_segments(ctx);
 
 	for (int i = 0; i < n_segments; i++) {

@@ -110,6 +110,7 @@ jobs:
           VOCALIS_PROD_WS_URL: ${{ secrets.VOCALIS_PROD_WS_URL }}
           VOCALIS_PROD_API_URL: ${{ secrets.VOCALIS_PROD_API_URL }}
           VOCALIS_PAIRING_WEB_URL: ${{ secrets.VOCALIS_PAIRING_WEB_URL }}
+          VOCALIS_DASHBOARD_URL: ${{ secrets.VOCALIS_DASHBOARD_URL }}
         with:
           target: x64
           config: ${{ needs.check-event.outputs.config }}

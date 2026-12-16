@@ -7,49 +7,52 @@
 #include <string>
 #include <vector>
 
+enum class TranslatorEngine { Vocalis, Local, Custom };
+
 struct ActiveFilterItem {
-	void *filter_ptr{nullptr};
-	std::string display_name;
+    std::string uuid;
+    std::string display_name;
 };
 
 struct FilterStatusInfo {
-	bool has_active_filter{false};
-	bool is_remote{false};
-	bool is_connected{false};
-	bool auto_connect{false};
-	bool twitch_enabled{false};
-	bool allow_offline_subtitles{false};
-	std::string connection_status{"Disconnected"};
-	std::string server_url;
-	bool in_speech{false};
-	float vad_prob{0.0f};
-	bool vad_model_loaded{false};
-	std::string input_lang{"es"};
-	std::string target_lang{"en"};
-	bool is_paused{false};
-	bool is_muted{false};
-	obs_source_t *source_context{nullptr};
-	void *filter_ptr{nullptr};
-	int remaining_seconds{0};
-	int64_t expires_at_ms{0};
-	int64_t server_offset_ms{0};
+    bool has_active_filter{false};
+    bool is_connected{false};
+    bool is_connecting{false};
+    bool can_connect{false};
+    bool twitch_active{false};
+    bool twitch_publishing{false};
+    std::string twitch_state{"idle"};
+    std::string twitch_reason;
+    std::string last_caption;
+    bool model_ready{false};
+    std::string connection_status{"Disconnected"};
+    bool in_speech{false};
+    bool vad_model_loaded{false};
+    float speech_probability{0.0f};
+    bool is_paused{false};
+    bool is_muted{false};
+    int remaining_seconds{0};
+    int64_t expires_at_ms{0};
+    int64_t server_offset_ms{0};
 };
 
+TranslatorEngine get_translator_engine(obs_data_t *settings);
+const char *translator_engine_key(TranslatorEngine engine);
+bool valid_translator_server(const std::string &url);
+std::string limit_twitch_languages(const std::string &languages, const std::string &input,
+                                  const std::string &output);
+
 std::vector<ActiveFilterItem> get_active_filter_list();
-FilterStatusInfo get_active_filter_status(void *filter_ptr = nullptr);
-void trigger_active_filter_connect(void *filter_ptr = nullptr);
-void trigger_active_filter_disconnect(void *filter_ptr = nullptr);
-void trigger_active_filter_reconnect(void *filter_ptr = nullptr);
-void toggle_active_filter_twitch(void *filter_ptr = nullptr);
-void set_active_filter_auto_connect(void *filter_ptr = nullptr, bool auto_connect = false);
-void toggle_active_filter_pause(void *filter_ptr = nullptr);
-void clear_active_filter_subtitles(void *filter_ptr = nullptr);
-obs_source_t* get_active_filter_source(void *filter_ptr = nullptr);
-void sync_global_twitch_to_all_filters(const std::string &channel_id, const std::string &username,
-                                       const std::string &token, const std::string &target_langs,
-                                       bool twitch_enabled);
-void sync_global_twitch_enabled_to_all_filters(bool twitch_enabled);
-void sync_global_allow_offline_to_all_filters(bool allow_offline);
+FilterStatusInfo get_active_filter_status(const std::string &uuid);
+obs_source_t *get_translator_filter(const std::string &uuid); // Caller releases the reference.
+obs_source_t *get_active_filter_source();                  // Legacy OAuth helper.
+
+void trigger_active_filter_connect(const std::string &uuid);
+void trigger_active_filter_disconnect(const std::string &uuid);
+void toggle_active_filter_pause(const std::string &uuid);
+void clear_active_filter_subtitles(const std::string &uuid);
+void refresh_translator_connections();
+void refresh_translator_model(const std::string &fileName);
 
 extern "C" {
 #endif

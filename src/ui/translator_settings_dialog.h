@@ -1,120 +1,86 @@
 #pragma once
 
 #include <QDialog>
-#include <QTabWidget>
-#include <QLineEdit>
-#include <QCheckBox>
-#include <QComboBox>
-#include <QSpinBox>
-#include <QDoubleSpinBox>
-#include <QPushButton>
-#include <QVBoxLayout>
-#include <QHBoxLayout>
-#include <QFormLayout>
-#include <QGroupBox>
-#include <QLabel>
-#include "vocalis_device_auth.h"
+#include <QVariantMap>
+#include <obs.hpp>
+
+class QCheckBox;
+class QComboBox;
+class QDoubleSpinBox;
+class QLabel;
+class QLineEdit;
+class QPushButton;
+class QSpinBox;
+class QTabWidget;
+class VocalisDeviceAuth;
 
 class TranslatorSettingsDialog : public QDialog {
-    Q_OBJECT
-
 public:
-    explicit TranslatorSettingsDialog(QWidget *parent = nullptr);
-    ~TranslatorSettingsDialog() override;
-
-private slots:
-    void onSaveClicked();
-    void onCustomModelToggled(bool checked);
-    void onBrowseCustomModel();
-    void onPartialModeChanged(int index);
-    void onAutoClearToggled(bool checked);
-    void onTwitchLangToggled(bool checked);
-    void updateTwitchQuotaAndLimits();
-
-    // Vocalis Device Auth slots
-    void onStartPairingClicked();
-    void onCancelPairingClicked();
-    void onOpenPairingUrlClicked();
-    void onOpenDashboardClicked();
-    void onOpenAccountsClicked();
-    void onVocalisLogoutClicked();
-    void onPairingCodeReady(const QString &userCode, const QString &verificationUri, int expiresInSeconds = 0);
-    void onPairingSuccess(const struct VocalisSession &session);
-    void onPairingFailed(const QString &error);
-    void onPairingStatusChanged(const QString &statusText);
-    void onProfileRefreshed(double newBalance, const struct VocalisSession &session);
-    void onVocalisLoggedOut();
+    TranslatorSettingsDialog(obs_source_t *source, VocalisDeviceAuth &auth, QWidget *parent = nullptr);
 
 private:
     void setupUi();
-    void loadCurrentSettings();
+    void loadSettings();
     void saveSettings();
-    void updateVocalisAuthState();
+    QVariantMap values() const;
+    void updateAccount();
+    void updateModels();
+    void updateFields();
+    void updateTwitchState();
+    void updateTwitchLanguages(bool trim);
 
-    QTabWidget *m_tabWidget{nullptr};
-    class VocalisDeviceAuth *m_vocalisAuth{nullptr};
-    QString m_activePairingUri;
+    OBSWeakSource m_source;
+    std::string m_sourceId;
+    QVariantMap m_initialValues;
+    VocalisDeviceAuth &m_auth;
+    QString m_otherEngine{"local"};
+    QString m_outputLanguage{"original"};
+    bool m_loading{false};
 
-    // Tab 1: Vocalis Cloud (Account & Ecosystem)
-    QWidget *m_widgetVocalisLoggedOut{nullptr};
-    QPushButton *m_btnStartPairing{nullptr};
-    QWidget *m_widgetVocalisPairing{nullptr};
-    QLabel *m_lblPairingCode{nullptr};
-    QLabel *m_lblPairingHelp{nullptr};
-    QPushButton *m_btnOpenPairingUrl{nullptr};
-    QPushButton *m_btnCancelPairing{nullptr};
-    QWidget *m_widgetVocalisLoggedIn{nullptr};
-    QLabel *m_lblVocalisAvatar{nullptr};
-    QLabel *m_lblVocalisUser{nullptr};
-    QLabel *m_lblVocalisBalance{nullptr};
-    QPushButton *m_btnOpenDashboard{nullptr};
-    QPushButton *m_btnVocalisLogout{nullptr};
-    QLabel *m_lblTwitchLinkedStatus{nullptr};
-    QPushButton *m_btnLinkTwitchSettings{nullptr};
-    QCheckBox *m_chkVocalisAutoConnect{nullptr};
+    QTabWidget *m_tabs{};
+    QWidget *m_accountPage{};
+    QWidget *m_serverPage{};
+    QWidget *m_twitchPage{};
+    QComboBox *m_engine{};
+    QComboBox *m_captionSource{};
+    QComboBox *m_spoken{};
+    QComboBox *m_output{};
+    QCheckBox *m_autoClear{};
+    QSpinBox *m_clearSeconds{};
 
-    // Tab 2: Local Whisper
-    QComboBox *m_cmbModel{nullptr};
-    QCheckBox *m_chkUseCustomModel{nullptr};
-    QWidget *m_widgetCustomModel{nullptr};
-    QLineEdit *m_txtCustomModelPath{nullptr};
-    QPushButton *m_btnBrowseModel{nullptr};
-    QCheckBox *m_chkUseGpu{nullptr};
-    QSpinBox *m_spnThreads{nullptr};
+    QComboBox *m_model{};
+    QComboBox *m_compute{};
+    QCheckBox *m_customModel{};
+    QLineEdit *m_modelPath{};
+    QPushButton *m_browse{};
+    QSpinBox *m_threads{};
+    QPushButton *m_cancelDownload{};
+    QLabel *m_downloadText{};
 
-    // Tab 3: Custom Server & Sampling
-    QCheckBox *m_chkUseRemote{nullptr};
-    QCheckBox *m_chkAutoConnect{nullptr};
-    QLineEdit *m_txtWsUrl{nullptr};
-    QLineEdit *m_txtWsToken{nullptr};
-    QComboBox *m_cmbPartialMode{nullptr};
-    QWidget *m_widgetCustomInterval{nullptr};
-    QSpinBox *m_spnCustomInterval{nullptr};
+    QLineEdit *m_serverUrl{};
+    QLineEdit *m_serverToken{};
+    QCheckBox *m_autoConnect{};
+    QCheckBox *m_vocalisAutoConnect{};
+    QCheckBox *m_useServer{};
 
-    // Tab 4: Languages
-    QComboBox *m_cmbLangIn{nullptr};
-    QComboBox *m_cmbLangOut{nullptr};
+    QCheckBox *m_broadcast{};
+    QLabel *m_twitchState{};
+    QLabel *m_twitchHint{};
+    QPushButton *m_twitchSignIn{};
+    QPushButton *m_twitchLink{};
+    QLabel *m_twitchQuota{};
+    QWidget *m_twitchLanguages{};
+    QList<QCheckBox *> m_languages;
 
-    // Tab 5: Twitch Extension
-    QCheckBox *m_chkEnableTwitch{nullptr};
-    QCheckBox *m_chkAllowOffline{nullptr};
-    QLabel *m_lblTwitchChannelName{nullptr};
-    QLabel *m_lblTwitchCounter{nullptr};
-    QLabel *m_lblTwitchQuotaBadge{nullptr};
-    QLabel *m_lblObsTranslationNotice{nullptr};
-    QLabel *m_lblTwitchRequirementNotice{nullptr};
-    QList<QCheckBox*> m_listTwitchLangChecks;
+    QComboBox *m_sampling{};
+    QSpinBox *m_sampleInterval{};
+    QDoubleSpinBox *m_voiceSensitivity{};
+    QDoubleSpinBox *m_silenceThreshold{};
+    QSpinBox *m_minSpeech{};
+    QSpinBox *m_hangover{};
 
-    // Tab 6: VAD & Subtitle Display
-    QDoubleSpinBox *m_spnVadThreshold{nullptr};
-    QSpinBox *m_spnMinSpeechMs{nullptr};
-    QSpinBox *m_spnHangoverMs{nullptr};
-    QCheckBox *m_chkAutoClear{nullptr};
-    QWidget *m_widgetAutoClearTime{nullptr};
-    QSpinBox *m_spnAutoClearSeconds{nullptr};
-    QLabel *m_lblAutoClearHelp{nullptr};
-
-    // Dialog buttons
-    QPushButton *m_btnSave{nullptr};
-    QPushButton *m_btnCancel{nullptr};
+    QLabel *m_accountTwitch{};
+    QPushButton *m_linkTwitch{};
+    QPushButton *m_save{};
+    QLabel *m_error{};
 };

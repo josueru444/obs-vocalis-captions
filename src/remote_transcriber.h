@@ -68,16 +68,8 @@ public:
 	RemoteTranscriber(const RemoteTranscriber &) = delete;
 	RemoteTranscriber &operator=(const RemoteTranscriber &) = delete;
 
-	// Set/get authentication token (Streamer Key) passed via WebSocket headers
-	void set_auth_token(const std::string &token);
-	std::string get_auth_token() const;
-
-	// Update WebSocket target URL and reconnect if active
-	void update_url(const std::string &new_url, bool force_connect = false);
-
-	// Manual connect and disconnect controls
-	void trigger_connect();
-	void trigger_disconnect();
+    void update_endpoint(const std::string &url, const std::string &token, bool connect_now = false);
+    void trigger_disconnect(const std::string &status = "Disconnected");
 	void set_auto_connect(bool enable) { m_auto_connect.store(enable); }
 	bool get_auto_connect() const { return m_auto_connect.load(); }
 
@@ -85,7 +77,7 @@ public:
 	void send_audio(const std::vector<float> &pcm_16khz, size_t sentence_id, bool is_final);
 
 	bool is_connected() const { return m_connected.load(); }
-	std::string get_url() const { return m_url; }
+	bool is_connecting() const { return m_connecting.load() || m_retrying.load(); }
 
 	// Server Timestamp & Synchronization getters
 	int get_remaining_seconds() const { return m_remaining_seconds.load(); }
@@ -96,6 +88,7 @@ public:
 private:
 	// Manage connection
 	void connect();
+	void close_connection();
 	void schedule_reconnect();
 
 	// Handle WebSocket events
@@ -115,7 +108,6 @@ private:
 	// ── WebSocket ──────────────────────────────────────────────────────────────
 	std::string m_url;
 	std::string m_auth_token;
-	mutable std::mutex m_token_mutex;
 	bool m_use_tls{false};
 	ResultCallback m_callback;
 	StatusCallback m_status_cb;
@@ -131,10 +123,7 @@ private:
 	std::atomic<bool> m_connecting{false};
 	std::atomic<bool> m_running{true};
 	std::atomic<bool> m_auto_connect{false};
-	// true cuando connect() cierra el handle viejo intencionalmente para reemplazarlo.
-	// on_close() lo verifica: si es true, no llama schedule_reconnect() porque ya hay
-	// una nueva conexión siendo establecida, evitando que m_connecting quede bloqueado.
-	std::atomic<bool> m_intentional_close{false};
+	std::atomic<bool> m_retrying{false};
 	std::atomic<int>  m_reconnect_attempts{0};
 	static constexpr int MAX_RECONNECT_ATTEMPTS = 15;
 	std::shared_ptr<std::atomic<bool>> m_alive;

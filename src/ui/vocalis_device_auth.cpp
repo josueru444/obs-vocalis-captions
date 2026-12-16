@@ -9,138 +9,7 @@
 #include <QDir>
 #include <QDateTime>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <winhttp.h>
-#pragma comment(lib, "winhttp.lib")
-
-struct WinHttpResult {
-    bool success{false};
-    int statusCode{0};
-    QByteArray body;
-    QString errorMessage;
-};
-
-static WinHttpResult performHttpRequest(const QString &verb, const QUrl &url,
-                                        const QMap<QString, QString> &headers = {},
-                                        const QByteArray &postData = QByteArray())
-{
-    WinHttpResult result;
-    if (!url.isValid()) {
-        result.errorMessage = "Invalid URL";
-        return result;
-    }
-
-    HINTERNET hSession = WinHttpOpen(L"VocalisOBS/1.0",
-                                     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                     WINHTTP_NO_PROXY_NAME,
-                                     WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!hSession) {
-        result.errorMessage = QString("Failed to init WinHTTP (code %1)").arg(GetLastError());
-        return result;
-    }
-
-    // Set 5-second timeouts for resolve, connect, send, and receive to prevent UI hangs
-    WinHttpSetTimeouts(hSession, 5000, 5000, 5000, 5000);
-
-    bool isHttps = (url.scheme().toLower() == "https");
-    int port = url.port(isHttps ? 443 : 80);
-
-    HINTERNET hConnect = WinHttpConnect(hSession, url.host().toStdWString().c_str(),
-                                        static_cast<INTERNET_PORT>(port), 0);
-    if (!hConnect) {
-        result.errorMessage = QString("Failed to connect to host (code %1)").arg(GetLastError());
-        WinHttpCloseHandle(hSession);
-        return result;
-    }
-
-    DWORD flags = isHttps ? WINHTTP_FLAG_SECURE : 0;
-    QString pathAndQuery = url.path();
-    if (pathAndQuery.isEmpty()) pathAndQuery = "/";
-    if (!url.query().isEmpty()) pathAndQuery += "?" + url.query();
-
-    HINTERNET hRequest = WinHttpOpenRequest(hConnect,
-                                            verb.toStdWString().c_str(),
-                                            pathAndQuery.toStdWString().c_str(),
-                                            NULL,
-                                            WINHTTP_NO_REFERER,
-                                            WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                            flags);
-    if (!hRequest) {
-        result.errorMessage = QString("Failed to create request (code %1)").arg(GetLastError());
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        return result;
-    }
-
-    for (auto it = headers.begin(); it != headers.end(); ++it) {
-        QString headerLine = QString("%1: %2\r\n").arg(it.key(), it.value());
-        std::wstring wHeader = headerLine.toStdWString();
-        WinHttpAddRequestHeaders(hRequest, wHeader.c_str(), -1, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
-    }
-
-    LPVOID pPostData = postData.isEmpty() ? WINHTTP_NO_REQUEST_DATA : (LPVOID)postData.constData();
-    DWORD dwPostDataSize = static_cast<DWORD>(postData.size());
-
-    BOOL bSend = WinHttpSendRequest(hRequest,
-                                    WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                                    pPostData, dwPostDataSize,
-                                    dwPostDataSize, 0);
-    if (!bSend) {
-        result.errorMessage = QString("Error sending HTTP request (code %1)").arg(GetLastError());
-        WinHttpCloseHandle(hRequest);
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        return result;
-    }
-
-    BOOL bRecv = WinHttpReceiveResponse(hRequest, NULL);
-    if (!bRecv) {
-        result.errorMessage = QString("Error receiving HTTP response (code %1)").arg(GetLastError());
-        WinHttpCloseHandle(hRequest);
-        WinHttpCloseHandle(hConnect);
-        WinHttpCloseHandle(hSession);
-        return result;
-    }
-
-    DWORD statusCode = 0;
-    DWORD statusSize = sizeof(statusCode);
-    WinHttpQueryHeaders(hRequest,
-                        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                        WINHTTP_HEADER_NAME_BY_INDEX,
-                        &statusCode, &statusSize,
-                        WINHTTP_NO_HEADER_INDEX);
-    result.statusCode = static_cast<int>(statusCode);
-
-    DWORD bytesAvailable = 0;
-    const int MAX_RESPONSE_SIZE = 5 * 1024 * 1024; // 5 MB maximum
-    while (WinHttpQueryDataAvailable(hRequest, &bytesAvailable) && bytesAvailable > 0) {
-        if (result.body.size() + static_cast<int>(bytesAvailable) > MAX_RESPONSE_SIZE) {
-            result.errorMessage = "Response exceeded maximum permitted size (5 MB).";
-            result.success = false;
-            break;
-        }
-        QByteArray chunk(bytesAvailable, 0);
-        DWORD bytesRead = 0;
-        if (WinHttpReadData(hRequest, chunk.data(), bytesAvailable, &bytesRead)) {
-            chunk.resize(bytesRead);
-            result.body.append(chunk);
-        } else {
-            break;
-        }
-    }
-
-    WinHttpCloseHandle(hRequest);
-    WinHttpCloseHandle(hConnect);
-    WinHttpCloseHandle(hSession);
-
-    result.success = (result.statusCode >= 200 && result.statusCode < 300);
-    return result;
-}
-#endif
+#include "http_client.h"
 
 VocalisDeviceAuth::VocalisDeviceAuth(QObject *parent)
     : QObject(parent)
@@ -150,6 +19,7 @@ VocalisDeviceAuth::VocalisDeviceAuth(QObject *parent)
 VocalisDeviceAuth::~VocalisDeviceAuth()
 {
     cancelPairing();
+    stopProfileRefresh();
 }
 
 void VocalisDeviceAuth::startPairing()
@@ -160,9 +30,11 @@ void VocalisDeviceAuth::startPairing()
 
     stopPolling();
     m_cancelRequested.store(false);
+    m_pairingCode.clear();
+    m_verificationUrl.clear();
     m_isPairing.store(true);
 
-    emit pairingStatusChanged("Requesting pairing code from Vocalis Cloud...");
+    emit pairingStatusChanged("Requesting pairing code from Vocalis Captions...");
 
     m_pollThread = std::thread([this]() {
         QString apiBase = VocalisEndpoints::getDefaultApiUrl();
@@ -175,7 +47,7 @@ void VocalisDeviceAuth::startPairing()
         reqObj["client_name"] = "OBS Studio";
         QByteArray postData = QJsonDocument(reqObj).toJson(QJsonDocument::Compact);
 
-        WinHttpResult res = performHttpRequest("POST", codeUrl, headers, postData);
+        VocalisHttp::VocalisHttpResult res = VocalisHttp::performHttpRequest("POST", codeUrl, headers, postData);
         if (!res.success) {
             QString err = res.errorMessage.isEmpty()
                 ? QString("HTTP %1: %2").arg(res.statusCode).arg(QString::fromUtf8(res.body))
@@ -183,7 +55,7 @@ void VocalisDeviceAuth::startPairing()
             blog(LOG_WARNING, "[VocalisAuth] Device code request failed: %s", err.toUtf8().constData());
             m_isPairing.store(false);
             QMetaObject::invokeMethod(this, [this, err]() {
-                emit pairingFailed("Could not connect to Vocalis Cloud: " + err);
+                emit pairingFailed("Could not connect to Vocalis Captions: " + err);
             }, Qt::QueuedConnection);
             return;
         }
@@ -192,7 +64,7 @@ void VocalisDeviceAuth::startPairing()
         if (!doc.isObject()) {
             m_isPairing.store(false);
             QMetaObject::invokeMethod(this, [this]() {
-                emit pairingFailed("Invalid JSON response from Vocalis Cloud.");
+                emit pairingFailed("Invalid JSON response from Vocalis Captions.");
             }, Qt::QueuedConnection);
             return;
         }
@@ -221,6 +93,10 @@ void VocalisDeviceAuth::startPairing()
              userCode.toUtf8().constData(), expiresIn);
 
         QMetaObject::invokeMethod(this, [this, userCode, verificationUri, expiresIn]() {
+            if (m_cancelRequested.load())
+                return;
+            m_pairingCode = userCode;
+            m_verificationUrl = verificationUri;
             emit pairingCodeReady(userCode, verificationUri, expiresIn);
         }, Qt::QueuedConnection);
 
@@ -243,7 +119,7 @@ void VocalisDeviceAuth::pollLoop(const QString &deviceCode, int intervalSeconds,
         elapsed += pollInterval;
 
         QUrl pollUrl(QString("%1/api/v1/auth/device/poll?device_code=%2").arg(apiBase, deviceCode));
-        WinHttpResult res = performHttpRequest("GET", pollUrl);
+        VocalisHttp::VocalisHttpResult res = VocalisHttp::performHttpRequest("GET", pollUrl);
         if (!res.success) {
             continue;
         }
@@ -278,11 +154,13 @@ void VocalisDeviceAuth::pollLoop(const QString &deviceCode, int intervalSeconds,
                 }
             }
 
-            // Cache avatar if provided
-            QString avatarUrl = obj["avatar_url"].toString();
+            // Cache avatar if provided (solo https, máx 2 MB para evitar SSRF/DoS)
+            QString avatarUrl = obj["avatar_url"].toString().trimmed();
             if (!avatarUrl.isEmpty()) {
-                WinHttpResult imgRes = performHttpRequest("GET", QUrl(avatarUrl));
-                if (imgRes.success && !imgRes.body.isEmpty()) {
+                QUrl avatarQ(avatarUrl);
+                if (avatarQ.isValid() && avatarQ.scheme().toLower() == "https") {
+                    VocalisHttp::VocalisHttpResult imgRes = VocalisHttp::performHttpRequest("GET", avatarQ);
+                    if (imgRes.success && !imgRes.body.isEmpty() && imgRes.body.size() <= 2 * 1024 * 1024) {
                     QString avatarPath = VocalisSessionManager::getAvatarPath();
                     if (!avatarPath.isEmpty()) {
                         QFileInfo fi(avatarPath);
@@ -292,6 +170,7 @@ void VocalisDeviceAuth::pollLoop(const QString &deviceCode, int intervalSeconds,
                             imgFile.write(imgRes.body);
                             imgFile.close();
                         }
+                    }
                     }
                 }
             }
@@ -350,6 +229,7 @@ void VocalisDeviceAuth::stopPolling()
 void VocalisDeviceAuth::logout()
 {
     cancelPairing();
+    stopProfileRefresh();
     VocalisSessionManager::clear();
     emit loggedOut();
 }
@@ -361,14 +241,23 @@ void VocalisDeviceAuth::refreshProfile()
         return;
     }
 
-    std::thread([this, current]() {
+    if (m_profileRefreshInFlight.load()) {
+        return;
+    }
+    if (m_profileThread.joinable()) {
+        m_profileThread.join();
+    }
+
+    m_profileCancelRequested.store(false);
+    m_profileRefreshInFlight.store(true);
+    m_profileThread = std::thread([this, current]() {
         QString apiBase = VocalisEndpoints::getDefaultApiUrl();
         QUrl url(apiBase + "/api/v1/billing/profile");
         QMap<QString, QString> headers;
         headers["Authorization"] = "Bearer " + current.streamerKey;
 
-        WinHttpResult res = performHttpRequest("GET", url, headers);
-        if (res.success) {
+        VocalisHttp::VocalisHttpResult res = VocalisHttp::performHttpRequest("GET", url, headers);
+        if (res.success && !m_profileCancelRequested.load()) {
             QJsonDocument doc = QJsonDocument::fromJson(res.body);
             if (doc.isObject()) {
                 QJsonObject obj = doc.object();
@@ -401,11 +290,13 @@ void VocalisDeviceAuth::refreshProfile()
                     updated.twitchUsername = obj.value("twitch_login").toString();
                 }
 
-                // Cache avatar if provided
-                QString avatarUrl = obj["avatar_url"].toString();
+                // Cache avatar if provided (solo https, máx 2 MB)
+                QString avatarUrl = obj["avatar_url"].toString().trimmed();
                 if (!avatarUrl.isEmpty()) {
-                    WinHttpResult imgRes = performHttpRequest("GET", QUrl(avatarUrl));
-                    if (imgRes.success && !imgRes.body.isEmpty()) {
+                    QUrl avatarQ(avatarUrl);
+                    if (avatarQ.isValid() && avatarQ.scheme().toLower() == "https") {
+                        VocalisHttp::VocalisHttpResult imgRes = VocalisHttp::performHttpRequest("GET", avatarQ);
+                        if (imgRes.success && !imgRes.body.isEmpty() && imgRes.body.size() <= 2 * 1024 * 1024) {
                         QString avatarPath = VocalisSessionManager::getAvatarPath();
                         if (!avatarPath.isEmpty()) {
                             QFileInfo fi(avatarPath);
@@ -416,6 +307,7 @@ void VocalisDeviceAuth::refreshProfile()
                                 imgFile.close();
                             }
                         }
+                        }
                     }
                 }
 
@@ -424,11 +316,25 @@ void VocalisDeviceAuth::refreshProfile()
                      newBal, updated.twitchConnected ? "true" : "false",
                      updated.twitchUsername.toUtf8().constData());
 
-                QMetaObject::invokeMethod(this, [this, newBal, updated]() {
-                    emit profileRefreshed(newBal, updated);
-                }, Qt::QueuedConnection);
+                if (!m_profileCancelRequested.load()) {
+                    QMetaObject::invokeMethod(this, [this, newBal, updated]() {
+                        if (!m_profileCancelRequested.load())
+                            emit profileRefreshed(newBal, updated);
+                    }, Qt::QueuedConnection);
+                }
             }
         }
-    }).detach();
+        m_profileRefreshInFlight.store(false);
+    });
+}
+
+void VocalisDeviceAuth::stopProfileRefresh()
+{
+    m_profileCancelRequested.store(true);
+    if (m_profileThread.joinable() &&
+        std::this_thread::get_id() != m_profileThread.get_id()) {
+        m_profileThread.join();
+    }
+    m_profileRefreshInFlight.store(false);
 }
 

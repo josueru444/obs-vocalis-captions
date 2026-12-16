@@ -22,14 +22,16 @@ TranslatorUI::TranslatorUI(ai_filter_data* filter_data, QWidget *parent)
     titleFont.setPointSize(14);
     titleFont.setBold(true);
     titleLabel->setFont(titleFont);
-    titleLabel->setStyleSheet("color: #e3e2e6; margin-bottom: 4px;");
+    titleLabel->setStyleSheet(QString("color: %1; margin-bottom: 4px;").arg(M3Theme::ColorOnSurface));
     layout->addWidget(titleLabel);
 
     m_statusLabel = new QLabel("Status: Initializing...", this);
     QFont statusFont = m_statusLabel->font();
     statusFont.setPointSize(11);
     m_statusLabel->setFont(statusFont);
-    m_statusLabel->setStyleSheet("color: #c4c6d0; padding: 12px; background-color: #1e1f25; border: 1px solid #36373e; border-radius: 10px;");
+    m_statusLabel->setStyleSheet(
+        QString("color: %1; padding: 12px; background-color: %2; border: 1px solid %3; border-radius: 12px;")
+            .arg(M3Theme::ColorOnSurfaceVariant, M3Theme::ColorSurfaceContainer, M3Theme::ColorOutlineVariant));
     layout->addWidget(m_statusLabel);
 
     layout->addStretch();

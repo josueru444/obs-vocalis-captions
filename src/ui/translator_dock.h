@@ -2,195 +2,133 @@
 
 #ifdef __cplusplus
 
+#include "../ai_audio_filter.h"
+#include <QList>
 #include <QWidget>
-#include <QLabel>
-#include <QPushButton>
-#include <QVBoxLayout>
-#include <QHBoxLayout>
-#include <QComboBox>
-#include <QLineEdit>
-#include <QCheckBox>
-#include <QGroupBox>
-#include <QTimer>
-#include <QFrame>
-#include <QSpinBox>
+#include <obs.hpp>
+#include <vector>
+
+class QCheckBox;
+class QComboBox;
+class QGridLayout;
+class QLabel;
+class QLineEdit;
+class QProgressBar;
+class QPushButton;
+class QScrollArea;
+class QSpinBox;
+class QTimer;
+class QToolButton;
+class VocalisDeviceAuth;
+class VocalisAccountPanel;
 
 class TranslatorDock : public QWidget {
-    Q_OBJECT
-
 public:
     explicit TranslatorDock(QWidget *parent = nullptr);
     ~TranslatorDock() override;
 
     void refreshAll();
-
-private slots:
-    void refreshStatus();
-    void refreshFilterList();
-    void refreshSourceList();
-    void onActiveFilterChanged(int index);
-    void onTogglePause();
-    void onClearSubtitles();
-    void onConnectToggle();
-    void onAutoConnectToggled(bool checked);
-    void onTwitchBroadcastToggled(bool checked);
-    void onOpenSettings();
-    void onBrowseCustomModel();
-
-    // Direct filter settings modification from Dock
-    void onTargetSourceChanged(int index);
-    void onEngineModeChanged(int index);
-    void onLanguageChanged();
-    void onModelChanged(int index);
-    void onDownloadModelClicked();
-    void onDeleteModelClicked();
-    void onCancelDownloadClicked();
-    void onModelDownloadProgress(const QString &fileName, qint64 received, qint64 total, int percent);
-    void onModelDownloadFinished(const QString &fileName, bool success, const QString &errorMsg);
-    void updateModelComboList();
-    void onUseCustomModelToggled(bool checked);
-    void onCustomModelPathEditingFinished();
-    void onGpuToggled(bool checked);
-    void onWsUrlEditingFinished();
-    void onWsTokenEditingFinished();
-    void onAutoClearToggled(bool checked);
-    void onAutoClearSecondsChanged(int val);
-    void onAllowOfflineToggled(bool checked);
-
-    // Vocalis Cloud Device Pairing & Account slots
-    void onStartPairingClicked();
-    void onCancelPairingClicked();
-    void onOpenPairingUrlClicked();
-    void onOpenDashboardClicked();
-    void onOpenAccountsClicked();
-    void onRefreshProfileClicked();
-    void onVocalisLogoutClicked();
-    void onPairingCodeReady(const QString &userCode, const QString &verificationUri, int expiresInSeconds);
-    void onPairingSuccess(const struct VocalisSession &session);
-    void onPairingFailed(const QString &errorMessage);
-    void onPairingStatusChanged(const QString &statusMessage);
-    void onProfileRefreshed(double newBalance, const struct VocalisSession &session);
-    void onVocalisLoggedOut();
+    void selectFilter(const QString &uuid);
+    void openSettings();
+    void stop();
 
 private:
+    static void onSourceUpdated(void *data, calldata_t *params);
+
     void setupUi();
-    void loadSettingsFromFilter();
-    void updateTargetSourceStyle();
-    void updateModelActionButtons();
-    void updateVocalisAccountUi();
-    void saveSettingString(const char *key, const QString &val);
-    void saveSettingBool(const char *key, bool val);
-    void saveSettingInt(const char *key, int val);
+    void observeFilter(obs_source_t *source);
+    void refreshAudioSources();
+    void refreshCaptionSources();
+    void loadFilter();
+    void refreshStatus();
+    void refreshAccount();
+    void syncTwitchLanguages(const QStringList &selected);
+    void applyTwitchSelection(QStringList selected);
+    void toggleTwitchCatalog();
+    void updateModels();
+    void updateModelActions();
+    void browseModel();
+    bool saveServer();
+    void save(const QVariantMap &values);
 
-    bool m_isUpdatingUi{false};
-    void *m_selectedFilterPtr{nullptr};
-    void *m_lastActiveSource{nullptr};
-    bool m_lastHadActiveFilter{false};
+    VocalisDeviceAuth *m_auth{};
+    OBSWeakSource m_observedFilter;
+    std::string m_filterId;
+    std::string m_loadedFilterId;
+    std::vector<ActiveFilterItem> m_filters;
+    TranslatorEngine m_engine{TranslatorEngine::Local};
+    bool m_signedIn{false};
+    bool m_twitchLinked{false};
+    bool m_settingsOpen{false};
+    bool m_refreshing{false};
 
-    // Device Auth Manager
-    class VocalisDeviceAuth *m_vocalisAuth{nullptr};
-    QString m_activePairingUri;
+    QScrollArea *m_scroll{};
+    QWidget *m_controls{};
+    VocalisAccountPanel *m_accountPanel{};
+    QLabel *m_statusIcon{};
+    QLabel *m_status{};
+    QLabel *m_empty{};
+    QPushButton *m_pause{};
+    QPushButton *m_clear{};
+    QComboBox *m_audioSource{};
+    QComboBox *m_captionSource{};
+    QLabel *m_captionWarning{};
+    QComboBox *m_engines{};
+    QComboBox *m_spokenLanguage{};
+    QComboBox *m_captionLanguage{};
+    QCheckBox *m_autoClear{};
+    QSpinBox *m_autoClearSeconds{};
 
-    // Warning banner
-    QLabel *m_lblWarning{nullptr};
+    QWidget *m_local{};
+    QComboBox *m_model{};
+    QToolButton *m_deleteModel{};
+    QPushButton *m_download{};
+    QPushButton *m_cancelDownload{};
+    QLabel *m_progress{};
+    QProgressBar *m_progressBar{};
+    QLabel *m_downloadError{};
+    QCheckBox *m_customModel{};
+    QWidget *m_customModelFields{};
+    QLineEdit *m_modelPath{};
+    QComboBox *m_compute{};
 
-    // 0. Vocalis Cloud Account Card
-    QFrame *m_cardVocalisAccount{nullptr};
-    QWidget *m_widgetVocalisLoggedOut{nullptr};
-    QPushButton *m_btnStartPairing{nullptr};
-    QWidget *m_widgetVocalisPairing{nullptr};
-    QLabel *m_lblPairingCode{nullptr};
-    QLabel *m_lblPairingHelp{nullptr};
-    QPushButton *m_btnOpenPairingUrl{nullptr};
-    QPushButton *m_btnCancelPairing{nullptr};
-    QWidget *m_widgetVocalisLoggedIn{nullptr};
-    QLabel *m_lblVocalisAvatar{nullptr};
-    QLabel *m_lblVocalisUser{nullptr};
-    QLabel *m_lblVocalisBalance{nullptr};
-    QPushButton *m_btnOpenDashboard{nullptr};
-    QPushButton *m_btnVocalisLogout{nullptr};
+    QWidget *m_remote{};
+    QPushButton *m_connect{};
+    QLabel *m_remoteStatus{};
+    QCheckBox *m_autoConnect{};
+    QWidget *m_serverFields{};
+    QLineEdit *m_serverUrl{};
+    QLineEdit *m_serverToken{};
+    QLabel *m_serverError{};
 
-    // 1. Active Filter / Mic Selector
-    QFrame *m_grpFilterSelector{nullptr};
-    QComboBox *m_cmbActiveFilter{nullptr};
-    QPushButton *m_btnRefreshFilters{nullptr};
+    QLabel *m_twitchStatus{};
+    QLabel *m_twitchHint{};
+    QLabel *m_twitchAvatar{};
+    QLabel *m_twitchChannel{};
+    QLabel *m_twitchLangLabel{};
+    QLabel *m_twitchLangCount{};
+    QWidget *m_twitchSelectedGrid{};
+    QGridLayout *m_twitchSelectedLayout{};
+    QPushButton *m_twitchAddLangButton{};
+    QWidget *m_twitchCatalog{};
+    QGridLayout *m_twitchCatalogLayout{};
+    QList<QPushButton *> m_twitchCatalogButtons;
+    QStringList m_twitchSelected;
+    bool m_twitchCatalogOpen{false};
+    QString m_langIn;
+    QString m_langOut;
+    bool m_localCanTranslate{true};
+    QPushButton *m_twitchSignIn{};
+    QPushButton *m_linkTwitch{};
+    QToolButton *m_refreshTwitch{};
+    QCheckBox *m_broadcast{};
 
-    // 2. Header & Quick Actions
-    QFrame *m_cardTop{nullptr};
-    QLabel *m_lblVadIcon{nullptr};
-    QLabel *m_lblVadText{nullptr};
-    QPushButton *m_btnClear{nullptr};
-    QPushButton *m_btnPause{nullptr};
-
-    // 3. Target Subtitle Source & Display Options
-    QFrame *m_grpTarget{nullptr};
-    QComboBox *m_cmbTargetSource{nullptr};
-    QPushButton *m_btnRefreshSources{nullptr};
-    QLabel *m_lblTargetWarning{nullptr};
-    QCheckBox *m_chkAutoClear{nullptr};
-    QWidget *m_widgetAutoClearTime{nullptr};
-    QSpinBox *m_spnAutoClearSeconds{nullptr};
-    QLabel *m_lblAutoClearHelp{nullptr};
-
-    // 4. Speech & Translation (Engine & Languages)
-    QFrame *m_grpEngine{nullptr};
-    QComboBox *m_cmbEngineMode{nullptr};
-    QComboBox *m_cmbLangIn{nullptr};
-    QComboBox *m_cmbLangOut{nullptr};
-
-    // Vocalis Cloud subpanel
-    QFrame *m_panelVocalisCloud{nullptr};
-    QLabel *m_lblVocalisConnText{nullptr};
-    QPushButton *m_btnVocalisConnect{nullptr};
-    QCheckBox *m_chkVocalisAutoConnect{nullptr};
-
-    // Custom Server subpanel
-    QFrame *m_panelRemote{nullptr};
-    QLabel *m_lblConnectionDot{nullptr};
-    QLabel *m_lblConnectionText{nullptr};
-    QLineEdit *m_txtWsUrl{nullptr};
-    QLineEdit *m_txtWsToken{nullptr};
-    QCheckBox *m_chkAutoConnect{nullptr};
-    QPushButton *m_btnConnect{nullptr};
-
-    // Local Whisper settings container
-    QFrame *m_panelLocal{nullptr};
-    QComboBox *m_cmbModel{nullptr};
-    QPushButton *m_btnDownloadModel{nullptr};
-    QPushButton *m_btnDeleteModel{nullptr};
-
-    QWidget *m_widgetDownloadProgress{nullptr};
-    QLabel *m_lblDownloadStatus{nullptr};
-    class QProgressBar *m_progressBar{nullptr};
-    QPushButton *m_btnCancelDownload{nullptr};
-
-    QCheckBox *m_chkUseCustomModel{nullptr};
-    QWidget *m_widgetCustomModel{nullptr};
-    QLineEdit *m_txtCustomModelPath{nullptr};
-    QPushButton *m_btnBrowseModel{nullptr};
-    QCheckBox *m_chkGpu{nullptr};
-    QLabel *m_lblGpuNote{nullptr};
-
-    // 5. Twitch Extension Status & Broadcast Control
-    QFrame *m_grpTwitch{nullptr};
-    QWidget *m_widgetTwitchContent{nullptr};
-    QWidget *m_widgetTwitchLocalNotice{nullptr};
-    QWidget *m_widgetTwitchNotLinked{nullptr};
-    QCheckBox *m_chkTwitchBroadcast{nullptr};
-    QCheckBox *m_chkAllowOffline{nullptr};
-    QLabel *m_lblTwitchDot{nullptr};
-    QLabel *m_lblTwitchStatus{nullptr};
-    QLabel *m_lblTwitchAvatar{nullptr};
-    QLabel *m_lblTwitchChannel{nullptr};
-    QLabel *m_lblTwitchBalance{nullptr};
-    QPushButton *m_btnLinkTwitch{nullptr};
-    QPushButton *m_btnRefreshTwitch{nullptr};
-
-    // 6. Bottom
-    QPushButton *m_btnSettings{nullptr};
-
-    QTimer *m_updateTimer{nullptr};
+    QTimer *m_refreshTimer{};
 };
+
+void open_translator_dock(const char *filterUuid);
+bool translator_dock_registered();
+bool translator_dock_visible();
 
 extern "C" {
 #endif
